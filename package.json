@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Per-project automatic memory for DeepSeek Harness (Git-distributed DSH bundle): private memory directories under the DSH home, auto-loaded every conversation, maintained through a memory tool.",
   "type": "module",
   "main": "./index.js",
@@ -45,12 +45,12 @@
   },
   "homepage": "https://github.com/ThereWasAYang/dsh-project-automemory#readme",
   "engines": {
-    "dsh": "^0.2.1-rc.5"
+    "dsh": "^0.2.1-rc.5 || ^0.3.0-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-home-paths": ">=0.2.1-rc.5",
-    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.5",
-    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.5",
+    "@deepseek-ai/dsh-home-paths": "^0.2.1-rc.5 || ^0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.2.1-rc.5 || ^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.2.1-rc.5 || ^0.3.0-rc.2",
     "@deepseek-ai/schemastery": ">=3.18.5"
   },
   "peerDependenciesMeta": {

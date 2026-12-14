@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 — 2026-12-15
+
+Compatibility with DSH 0.3.0-rc.2.
+
+- Widen `engines.dsh` from `^0.2.1-rc.5` to `^0.2.1-rc.5 || ^0.3.0-rc.2`, so DSH 0.3.0-rc.2 no longer refuses to load the bundle. The `@deepseek-ai/*` peer ranges use the same union.
+- No code changes were needed: the plugin surfaces it uses (`agent/pre-step`, `ctx.tools.register`, `ctx.workingDirectory.get`, the `Session` surface, `createUserMessage`) are unchanged in 0.3.0-rc.2.
+
 ## 0.1.0 — 2026-11-07
 
 First public release.

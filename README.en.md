@@ -10,7 +10,7 @@ The design follows Claude Code's auto-memory approach: project-private, automati
 
 ## Install
 
-Requires DSH `^0.2.1-rc.5` (`engines.dsh` is declared; incompatible DSH versions refuse to activate this bundle).
+Requires DSH `^0.2.1-rc.5 || ^0.3.0-rc.2` (`engines.dsh` is declared; incompatible DSH versions refuse to activate this bundle).
 
 **Option 1 — Git install (recommended)**
 
@@ -35,7 +35,7 @@ install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory
 Pin a release tag (recommended, so the install does not follow `main`):
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.1.0
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.1.1
 ```
 
 **Option 2 — local directory (development)**

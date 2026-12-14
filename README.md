@@ -14,7 +14,7 @@
 
 ## 安装
 
-需要 DSH 版本 `^0.2.1-rc.5`（包内已声明 `engines.dsh`，不匹配的 DSH 版本会拒绝激活该 bundle）。
+需要 DSH 版本 `^0.2.1-rc.5 || ^0.3.0-rc.2`（包内已声明 `engines.dsh`，不匹配的 DSH 版本会拒绝激活该 bundle）。
 
 **方式一：Git 安装（推荐）**
 
@@ -39,7 +39,7 @@ install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory
 固定到某个版本（推荐，避免跟随 main 漂移）：
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.1.0
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.1.1
 ```
 
 **方式二：本地目录（开发用）**
