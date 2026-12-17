@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — 2026-12-17
+
+Verified compatibility with DSH 0.3.0-rc.3.
+
+- No runtime or range changes beyond 0.1.1 were required: `engines.dsh` (`^0.2.1-rc.5 || ^0.3.0-rc.2`) already matches 0.3.0-rc.3. This release documents the verification and carries the version users pinned to v0.1.0 should move to.
+- Verified on 0.3.0-rc.3: fresh conversations receive project memory (`agent/pre-step` now also carries `modelSelection`), the `memory` tool is registered under the root tool-registry model and works, and `workingDirectory.get(session)` plus `Session.eventAt`/`surface.nodes` are unchanged. The 38 unit tests pass.
+- Upgrading from v0.1.0: `remove_bundle` then reinstall pinned to `#v0.2.0` (v0.1.0 is the only release whose `engines.dsh` rejects 0.3.0-rc.3).
+
 ## 0.1.1 — 2026-12-15
 
 Compatibility with DSH 0.3.0-rc.2.
