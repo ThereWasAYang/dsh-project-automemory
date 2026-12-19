@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -180,13 +180,14 @@ test('resolveProjectLocation creates the identity file and is stable', async (co
 	await mkdir(projectRoot, { recursive: true });
 
 	const first = await resolveProjectLocation({ dshHome, projectRoot });
-	const expectedSlug = encodeProjectSlug(projectRoot);
+	const expectedPath = process.platform === 'win32' ? await realpath(projectRoot) : projectRoot;
+	const expectedSlug = encodeProjectSlug(expectedPath);
 	assert.equal(first.slug, expectedSlug);
 	assert.equal(first.projectDir, join(dshHome, 'projects', expectedSlug));
 	assert.equal(first.memoryDir, join(first.projectDir, 'memory'));
 	assert.equal(first.projectFile, join(first.projectDir, '.project.json'));
 	const identity = JSON.parse(await readFile(first.projectFile, 'utf8'));
-	assert.equal(identity.path, projectRoot);
+	assert.equal(identity.path, expectedPath);
 	assert.equal(Number.isNaN(Date.parse(identity.createdAt)), false);
 
 	// resolveProjectLocation owns the project directory but not the memory dir.

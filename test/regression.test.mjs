@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { withDirectoryLock } from '../lib/filesystem.js';
 import { encodeProjectSlug, resolveProjectLocation, sha1Hex } from '../lib/paths.js';
 import * as store from '../lib/store.js';
 
@@ -29,6 +31,35 @@ test('concurrent edits retain every successful insert and replacement', async (c
 	const lines = (await readFile(join(dir, 'notes.md'), 'utf8')).split('\n');
 	assert.deepEqual(lines.sort(), [...entries, 'A', 'B'].sort());
 	assert.deepEqual(await readdir(dir), ['notes.md']);
+});
+
+test('Windows retries transient lock creation failures without replaying a mutation', async (context) => {
+	const dir = await temp(context);
+	const originalMkdir = fs.mkdir;
+	let attempts = 0;
+	const mock = context.mock.method(fs, 'mkdir', async (path, options) => {
+		if (path === join(dir, '.dsh-automemory.lock') && ++attempts === 1) {
+			throw Object.assign(new Error('lock pending removal'), { code: 'EPERM' });
+		}
+		return originalMkdir(path, options);
+	});
+	syncBuiltinESMExports();
+	try {
+		const calls = [];
+		const first = withDirectoryLock(dir, () => {
+			calls.push('first');
+			throw Object.assign(new Error('mutation failed'), { code: 'EPERM' });
+		});
+		const next = withDirectoryLock(dir, () => calls.push('next'));
+		const windows = process.platform === 'win32';
+		await assert.rejects(first, windows ? /mutation failed/u : /lock pending removal/u);
+		await next;
+		assert.deepEqual(calls, windows ? ['first', 'next'] : ['next']);
+		assert.equal(attempts, windows ? 3 : 2);
+	} finally {
+		mock.mock.restore();
+		syncBuiltinESMExports();
+	}
 });
 
 test('separate plugin processes share the same writer lock', async (context) => {
@@ -119,6 +150,12 @@ test('path spelling follows the actual filesystem and reuses Windows legacy iden
 	if (process.platform === 'win32') {
 		assert.equal((await locate(lower)).memoryDir, first.memoryDir);
 		await writeFile(first.projectFile, JSON.stringify({ path: lower }));
+		assert.equal((await locate(upper)).memoryDir, first.memoryDir);
+		// Reproduce a legacy spelling different from the long name even on
+		// machines where the temp directory has no Windows short name.
+		const alias = join(dshHome, 'legacy-path');
+		await dirLink(upper, alias);
+		await writeFile(first.projectFile, JSON.stringify({ path: alias }));
 		assert.equal((await locate(upper)).memoryDir, first.memoryDir);
 	} else {
 		await mkdir(lower);
