@@ -4,8 +4,9 @@
  * Every project gets one private memory directory under the harness home:
  * `$DSH_HOME/projects/<project-slug>/memory`. The first step of every
  * conversation in that project loads the directory's Markdown files into a
- * durable `<system-reminder>` message, and the `memory` tool maintains those
- * files. Memory stays outside the project directory, so project-specific
+ * durable `<system-reminder>` message. Completed turns can also produce
+ * automatic notes alongside files maintained with the `memory` tool.
+ * Memory stays outside the project directory, so project-specific
  * knowledge no longer has to be mixed into the user-global `~/.dsh/AGENTS.md`
  * (which every project reads) or into a project `AGENTS.md` (which every agent
  * working in that checkout reads).
@@ -23,6 +24,8 @@ import { createMemoryTool } from './lib/tool.js';
 import { findProjectRoot, memoryDirectoryDisplay, resolveProjectLocation } from './lib/paths.js';
 import { renderMemoryContext } from './lib/render.js';
 import { loadMemorySnapshot, memoryDigest } from './lib/store.js';
+import { installAutoExtraction } from './lib/extract.js';
+import { MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'project-memory';
@@ -30,12 +33,18 @@ export const name = 'project-memory';
 /** Services required before the plugin can activate. */
 export const inject = ['tools', 'workingDirectory'];
 
+const DEFAULT_EXTRACT_TIMEOUT_MS = 20000;
+const DEFAULT_AUTO_MEMORY_BYTES = 6144;
+
 /** Schemastery validation for the row's configuration. */
 export const Config = z.object({
   maxBytes: z.number().default(16384),
   maxSourceBytes: z.number().default(262144),
   projectRootMarkers: z.array(z.string()).default(['.git']),
   indexFile: z.string().default('MEMORY.md'),
+  autoExtract: z.boolean().default(true),
+  autoExtractTimeoutMs: z.number().default(DEFAULT_EXTRACT_TIMEOUT_MS),
+  maxAutoMemoryBytes: z.number().default(DEFAULT_AUTO_MEMORY_BYTES),
 });
 
 /** Source `kind` of the durable project-memory reminder message. */
@@ -67,6 +76,18 @@ function resolveRuntimeConfig(rowConfig) {
   if (!Number.isFinite(maxSourceBytes) || maxSourceBytes <= 0) {
     throw new TypeError('project-memory: maxSourceBytes must be a positive finite number');
   }
+  const autoExtract = rowConfig?.autoExtract ?? true;
+  if (typeof autoExtract !== 'boolean') {
+    throw new TypeError('project-memory: autoExtract must be a boolean');
+  }
+  const autoExtractTimeoutMs = rowConfig?.autoExtractTimeoutMs ?? DEFAULT_EXTRACT_TIMEOUT_MS;
+  if (!Number.isSafeInteger(autoExtractTimeoutMs) || autoExtractTimeoutMs < 1 || autoExtractTimeoutMs > 2147483647) {
+    throw new TypeError('project-memory: autoExtractTimeoutMs must be an integer from 1 to 2147483647');
+  }
+  const maxAutoMemoryBytes = rowConfig?.maxAutoMemoryBytes ?? DEFAULT_AUTO_MEMORY_BYTES;
+  if (!Number.isSafeInteger(maxAutoMemoryBytes) || maxAutoMemoryBytes < 1) {
+    throw new TypeError('project-memory: maxAutoMemoryBytes must be a positive integer');
+  }
   const markers = rowConfig?.projectRootMarkers ?? DEFAULT_PROJECT_ROOT_MARKERS;
   if (!Array.isArray(markers) || markers.length === 0 || markers.some((marker) => typeof marker !== 'string' || marker.length === 0 || /[\\/]/.test(marker))) {
     throw new TypeError('project-memory: projectRootMarkers must be a non-empty array of directory names');
@@ -76,9 +97,13 @@ function resolveRuntimeConfig(rowConfig) {
     throw new TypeError('project-memory: indexFile must be a plain file name inside the memory directory');
   }
   const dshHome = resolveDshHome();
+  const autoMemoryLimit = Math.min(maxAutoMemoryBytes, Math.floor(maxSourceBytes));
   return {
     maxBytes,
     maxSourceBytes,
+    autoExtract: autoExtract && maxBytes > 0 && autoMemoryLimit >= MIN_AUTO_MEMORY_BYTES,
+    autoExtractTimeoutMs,
+    maxAutoMemoryBytes: autoMemoryLimit,
     projectRootMarkers: [...markers],
     indexFile,
     dshHome,
@@ -109,22 +134,18 @@ function visibleMemorySource(session) {
 /**
  * Load the calling project's memory and render the message that should enter
  * the next request, if the conversation is missing a current snapshot.
- * @param ctx - plugin context.
  * @param config - normalized runtime configuration.
  * @param states - per-session cache of the last verified snapshot.
- * @param agent - the agent whose step is being prepared.
+ * @param session - the session whose step is being prepared.
+ * @param location - verified location shared with the turn's automatic writer.
  * @param signal - the turn's cancellation signal.
  * @returns the durable reminder message, or `undefined` when it is unchanged.
  */
-async function composeMemoryMessage(ctx, config, states, agent, signal) {
-  const cwd = ctx.workingDirectory.get(agent.session);
-  const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
-  signal?.throwIfAborted();
-  const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot });
+async function composeMemoryMessage(config, states, session, location, signal) {
   const displayPath = memoryDirectoryDisplay(config.homeDisplay, location.slug);
-  const visible = visibleMemorySource(agent.session);
+  const visible = visibleMemorySource(session);
   const sameDirectory = visible?.memoryDirectory === displayPath;
-  const cached = states.get(agent.session);
+  const cached = states.get(session);
   const canReuse = sameDirectory && cached?.memoryDir === location.memoryDir && cached.digest === visible.digest;
   const snapshot = await loadMemorySnapshot({
     memoryDir: location.memoryDir,
@@ -135,7 +156,7 @@ async function composeMemoryMessage(ctx, config, states, agent, signal) {
   signal?.throwIfAborted();
   if (snapshot === undefined) return undefined;
   const digest = memoryDigest(snapshot.files);
-  states.set(agent.session, {
+  states.set(session, {
     memoryDir: location.memoryDir,
     digest,
     fingerprint: snapshot.cacheable ? snapshot.fingerprint : undefined,
@@ -146,6 +167,7 @@ async function composeMemoryMessage(ctx, config, states, agent, signal) {
     displayPath,
     indexFile: config.indexFile,
     maxBytes: config.maxBytes,
+    autoExtract: config.autoExtract,
     changed: visible !== undefined,
     switched: visible !== undefined && !sameDirectory,
   });
@@ -172,7 +194,8 @@ export function apply(ctx, rowConfig) {
   ctx.effect(() => ctx.tools.register(createMemoryTool({ ctx, config })), 'project-memory.tool');
   if (config.maxBytes <= 0) return;
   const sessionStates = new WeakMap();
-  ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next) => {
+  const beginExtraction = config.autoExtract ? installAutoExtraction(ctx, config) : undefined;
+  ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
     const decision = await next();
     try {
       if (decision.kind === 'reject' || signal.aborted) return decision;
@@ -180,8 +203,15 @@ export function apply(ctx, rowConfig) {
       // user message must keep its "nothing to do" decision (the loop closes
       // such a turn when the entering step is empty).
       if (step !== 1 || messages.length === 0) return decision;
-      const message = await composeMemoryMessage(ctx, config, sessionStates, agent, signal);
-      if (message === undefined || signal.aborted) return decision;
+      const { session } = agent;
+      const cwd = ctx.workingDirectory.get(session);
+      const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
+      signal.throwIfAborted();
+      const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot });
+      const message = await composeMemoryMessage(config, sessionStates, session, location, signal);
+      signal.throwIfAborted();
+      beginExtraction?.(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir });
+      if (message === undefined) return decision;
       return { ...decision, messages: [...decision.messages, message] };
     } catch (error) {
       if (!signal.aborted) ctx.logger.warn('project-memory: unable to load project memory: %o', error);

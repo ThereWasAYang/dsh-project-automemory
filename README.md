@@ -1,6 +1,12 @@
 # dsh-project-automemory
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**项目级自动记忆**插件。为每个项目在 DSH 主目录下建立**独立的私有记忆目录**，每次对话自动加载该项目记忆，并提供 `memory` 工具让模型维护记忆。
+[English](README.en.md) · [更新日志](loc_docs/CHANGELOG.zh.md)
+
+面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**项目级自动记忆**插件。每轮任务完成后，插件会在后台提炼值得保留的项目知识，保存到 DSH 主目录下该项目的私有目录。后续会话自动加载，也可以用 `memory` 工具查看和修改。
+
+例如，用户说「这个仓库用 pnpm，CI 跑的是 pnpm test:ci」，模型随后验证了命令。即使对话中没有人调用 `memory`，插件也可以自动记下这条约定，供同一项目的下次会话使用。
+
+> **自动提取默认开启**，每个符合条件的轮次最多额外调用一次本轮作答模型，可能产生用量费用。设置 `autoExtract: false` 可关闭提取，保留自动加载和工具。详见[自动提取](#自动提取)。
 
 记忆保存在项目目录之外，因此：
 
@@ -56,10 +62,10 @@ dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-固定到某个版本：
+如需固定到本次发布的版本，可在 Git 地址后加上 `#v0.3.0`。
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.2.1
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.3.0
 ```
 
 **方式三：本地目录（开发用）**
@@ -87,6 +93,7 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
 ├── .project.json                         # 项目绝对路径和创建时间
 └── memory/
     ├── MEMORY.md                         # 索引（默认第一个加载）
+    ├── AUTO_MEMORY.md                    # 有新知识时由插件创建和更新
     └── topics/…                          # 详细记录，通过 memory 工具按需读写
 ```
 
@@ -94,10 +101,24 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
 - **项目路径**在 Windows 上按磁盘中的实际拼写识别，大小写不同的同一路径会使用同一份记忆。
 - **目录名**由项目绝对路径生成，除 `[A-Za-z0-9_-]` 外的字符替换成 `-`。若名称冲突，插件会依次尝试添加路径摘要的前 8 位和完整摘要。
 - **目录归属**由 `.project.json` 记录。如果标识损坏，或者非空目录缺少标识，插件会保留该目录，尝试使用归属明确的其他目录。若三个候选目录均无法使用，操作会报错。恢复旧记录前，请先备份新旧目录，核实项目路径，再手动合并需要的 Markdown 文件。
-- **自动加载**只读取 `memory/` 顶层不超过 `maxSourceBytes` 的 `*.md` 文件。优先加载 `indexFile`（默认 `MEMORY.md`），其余按文件名排序。总量超过 `maxBytes` 时，从末尾依次舍去整份文件，最后才截断首个文件。设为 0 可停用自动加载并保留工具。
+- **自动加载**只读取 `memory/` 顶层不超过 `maxSourceBytes` 的 `*.md` 文件。优先加载 `indexFile`（默认 `MEMORY.md`），其余按文件名排序。总量超过 `maxBytes` 时，从末尾依次舍去整份文件，最后才截断首个文件。将 `maxBytes` 设为 0 可停用自动加载和自动提取，只保留工具。
 - **每轮刷新**会检查当前项目、会话中的可见快照和文件状态。项目切换、内容变更或历史压缩导致快照消失时，插件会重新注入记忆。删除最后一个可加载文件时，会明确提示旧快照已失效。切换项目不会删除会话历史，如需完全分开上下文，请使用不同会话。
 
 注入内容是一条带 `source.kind = "project-memory"` 的普通 user 消息（`<system-reminder>` 包裹），因此可重放、可压缩、可恢复，与 DSH 会话日志机制一致。
+
+## 自动提取
+
+插件监听 DSH 的 `turn/end` 事件。普通会话中有真实用户文本、最终回答且成功完成的轮次才会触发提取。子代理、取消、失败、输出被截断、中途切换项目、使用 `memory` 手动写入或删除记忆的轮次都会跳过。
+
+**发给模型的内容**包括本轮用户文本、最终回答的可见文本（各最多 4,096 个 UTF-8 字节，过长时保留开头和结尾），以及当前项目已有的自动条目。插件使用本轮最终回答的服务商和模型，不需要单独配置密钥。提取请求不带工具，不附加原始工具输出、推理块、附件、系统提醒、手写文件或历史会话。请求最多生成 1,024 个 token，不会在会话中追加消息。
+
+**保存的内容**包括项目偏好、明确修正、已采纳的决策、验证过的命令和可复用的排错经验。没有新信息时不写文件。每轮最多保存 3 条，每条正文最多 384 个 UTF-8 字节。相同文本去重，同一主题的修正替换旧值。插件只写 `AUTO_MEMORY.md`，新条目排在前面，超出容量时按整条取舍。需要长期固定的内容建议放在 `MEMORY.md` 或其他手写文件中。
+
+**何时生效**取决于后台请求何时完成。写入后的下一轮会加载新版快照，仍受上下文预算限制。立即发起的下一轮可能先读到旧版本。提取超时、模型返回无效数据或插件卸载时会放弃本次提取，不影响正常回答。
+
+**查看与清除**可使用 `memory` 的 `view`、`str_replace` 或 `delete`，也可直接编辑文件。编辑时保留首行标记和每行 `- **主题**: 内容` 的格式。若同名文件没有标记、格式无法识别或已超过上限，插件会保留原文件并暂停写入该文件。关闭提取后，已有文件仍会自动加载。若想清除自动记忆并停止继续积累，先关闭提取，再删除该项目的 `AUTO_MEMORY.md`。
+
+**隐私保护**依赖有限的规则和模型判断。检测到常见凭据格式或明确要求不要记忆的表达时，插件会跳过提取。检查无法覆盖所有写法，模型也可能误判。涉及敏感数据时请提前关闭提取，并定期检查文件。删除记忆文件不会改写既有的 DSH 会话历史。
 
 ## `memory` 工具
 
@@ -132,6 +153,9 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
     maxSourceBytes: 262144     # 单个记忆源文件上限
     projectRootMarkers: ['.git']  # 项目根标记
     indexFile: MEMORY.md       # 优先加载的索引文件名
+    autoExtract: true          # 任务完成后后台提取，设为 false 可关闭
+    autoExtractTimeoutMs: 20000 # 提取超时（毫秒）
+    maxAutoMemoryBytes: 6144   # 自动记忆文件上限，同时受 maxSourceBytes 限制
 ```
 
 ## 与 `AGENTS.md` 的关系
@@ -147,7 +171,7 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
 ## 与其它 DSH 记忆插件的区别
 
 - 记忆存放在 **`~/.dsh` 之下、项目目录之外**：不随仓库分发，不干扰在同一 checkout 里工作的其他 agent，也不需要提交进 Git。
-- 记忆由**模型直接维护**（`memory` 工具），不需要人工审批流程；同时记忆是普通 Markdown，人可以随时直接改。
+- **自动提取**从已完成的对话中筛选长期知识，另有 `memory` 工具用于显式维护。所有记忆均为可直接编辑的 Markdown。
 - **每轮对话自动加载**并在变化时自动替换旧快照，不需要手动 `/memory` 命令。
 - 采用**项目根（`.git`）**作为归属单位：monorepo 内共享一份记忆，不同仓库相互独立。
 
@@ -169,14 +193,14 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ## 发版（维护者）
 
-1. 更新 `package.json` 的 `version` 和 `CHANGELOG.md`；
-2. 运行测试并检查打包内容：`node --test` 和 `npm pack --dry-run`；
-3. 提交并打标签推送：
+1. 更新 `package.json` 的 `version`，同步维护[中文版更新日志](loc_docs/CHANGELOG.zh.md)和[英文版更新日志](CHANGELOG.md)。
+2. 运行 `node --test` 验证功能，用 `npm pack --dry-run` 检查打包内容。
+3. 确认已暂存本次发布的文件，再提交、打标签并推送。
 
 ```bash
-git add -A && git commit -m "release: v0.2.1"
-git tag v0.2.1
-git push origin main --tags
+git commit -m "release: v0.3.0"
+git tag v0.3.0
+git push --atomic origin main v0.3.0
 ```
 
 4. 发布到 npm（先运行 `npm login`）：

@@ -1,5 +1,13 @@
 # Changelog
 
+[中文更新日志](loc_docs/CHANGELOG.zh.md)
+
+## 0.3.0 — 2026-12-19
+
+- Automatically extract project preferences, decisions, commands and verified fixes after successful turns. This is enabled by default and uses up to one extra background request to the answering model per eligible turn. Set `autoExtract: false` to disable it.
+- Merge new facts and corrections into a bounded `AUTO_MEMORY.md` in the existing private project directory. Preserve handwritten files and intervening edits. Skip cancelled or incomplete turns and turns with detected credentials.
+- Add a [Chinese changelog](loc_docs/CHANGELOG.zh.md) covering the full release history.
+
 ## 0.2.1 — 2026-12-19
 
 First npm release: `dsh-project-automemory` is published on the npm registry, so DSH can offer its native update button for the bundle. Git installs remain supported.

@@ -2,9 +2,8 @@
 #
 # Inserts one Host row: the plugin gives every project a private memory
 # directory under $DSH_HOME/projects/<project-slug>/memory, loads it into each
-# conversation of that project, and registers the `memory` tool that maintains
-# it. All fields below are the plugin's documented defaults; override the row by
-# id in the profile's cordis.patch.yml instead of editing this file.
+# conversation, extracts notes after completed turns and registers the
+# `memory` tool. Override these defaults by id in the profile's cordis.patch.yml.
 - insert:
     - id: project-memory
       name: 'dsh-project-automemory'
@@ -14,3 +13,7 @@
         projectRootMarkers:
           - .git
         indexFile: MEMORY.md
+        # One extra model request per eligible turn. Disable for manual writes only.
+        autoExtract: true
+        autoExtractTimeoutMs: 20000
+        maxAutoMemoryBytes: 6144

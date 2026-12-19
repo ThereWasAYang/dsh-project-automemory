@@ -3,7 +3,7 @@
  * peer modules when installed, so CI supplies only the interfaces used here.
  */
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,9 +12,22 @@ import { resolveProjectLocation } from '../lib/paths.js';
 
 const peers = {
 	'@deepseek-ai/dsh-tools': 'export const defineTool = tool => tool',
-	'@deepseek-ai/dsh-llm': 'export const createUserMessage = data => ({type: "user/message", data})',
+	'@deepseek-ai/dsh-llm': `
+		export const createUserMessage = data => ({role: 'user', ...data});
+		export class BlockAssembler {
+			parts = [];
+			push(chunk) {
+				if (chunk.type === 'block-end') this.parts[chunk.index] = chunk.block;
+				if (chunk.type === 'text-delta') {
+					const part = this.parts[chunk.index] ??= { type: 'text', text: '' };
+					part.text += chunk.text;
+				}
+				if (chunk.type === 'finish') this.finish = chunk.reason;
+			}
+			blocks() { return this.parts; }
+		}`,
 	'@deepseek-ai/dsh-home-paths': 'export const resolveDshHome = () => process.env.DSH_HOME, dshHomeDisplay = () => "~/.dsh"',
-	'@deepseek-ai/schemastery': 'const field = () => ({default: value => value}); export default {object: value => value, array: field, string: field, number: field}',
+	'@deepseek-ai/schemastery': 'const field = () => ({default: value => value}); export default {object: value => value, array: field, string: field, number: field, boolean: field}',
 };
 const hooks = registerHooks({
 	resolve(specifier, context, next) {
@@ -29,20 +42,45 @@ async function simulate(context, config = {}) {
 	const dshHome = await mkdtemp(join(tmpdir(), 'dsh-host-'));
 	context.after(() => rm(dshHome, { recursive: true, force: true }));
 	const oldHome = process.env.DSH_HOME;
-	let tool, preStep;
+	let tool, turn = 0;
 	const history = [];
-	const session = {
+	const listeners = {};
+	const disposers = [];
+	const requests = [];
+	const warnings = [];
+	let respond = () => '{"memories":[]}';
+	const llm = {
+		async prepareCall(route, signal, configure) {
+			signal.throwIfAborted();
+			const { provider, model, ...controls } = route;
+			return {
+				config: { provider, model, ...configure(controls, { reasoning: { efforts: [{ id: 'low' }] } }) },
+				async *stream(options) {
+					requests.push(options);
+					const output = await respond(options);
+					if (Array.isArray(output)) return yield* output;
+					yield { type: 'text-delta', index: 0, text: output.slice(0, 4) };
+					yield { type: 'text-delta', index: 0, text: output.slice(4) };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		},
+	};
+	let session = {
+		id: 'test-session',
+		header: {},
 		surface: { nodes: [] },
 		eventAt: (id) => history[id],
 	};
-	const agent = { session };
+	const agent = { get session() { return session; } };
 	let cwd;
 	const ctx = {
 		workingDirectory: { get: (current) => { assert.equal(current, session); return cwd; } },
-		effect: (fn) => fn(),
+		effect: (fn) => { const dispose = fn(); if (dispose) disposers.push(dispose); },
+		get: (name) => { assert.equal(name, 'llm'); return llm; },
 		tools: { register: (value) => { tool = value; } },
-		on: (name, fn) => { assert.equal(name, 'agent/pre-step'); preStep = fn; },
-		logger: { warn: (_message, error) => { throw error; } },
+		on: (name, fn) => { listeners[name] = fn; },
+		logger: { warn: (message, ...args) => { warnings.push([message, ...args].join(' ')); } },
 	};
 	try {
 		process.env.DSH_HOME = dshHome;
@@ -52,25 +90,53 @@ async function simulate(context, config = {}) {
 		else process.env.DSH_HOME = oldHome;
 	}
 	assert.equal(tool.name, 'memory');
+	const preStep = listeners['agent/pre-step'];
+	function emit(type, data, surfaceOp) {
+		const event = { type, data, surfaceOp };
+		const id = history.push(event) - 1;
+		if (surfaceOp === 'append') session.surface.nodes.push(id);
+		return listeners['session/event']?.(session, event);
+	}
+	function reply(content, fields = {}) {
+		const source = { kind: 'model', provider: 'test-provider', model: 'test-model' };
+		const message = { role: 'assistant', source, content };
+		emit('assistant/message', { turn, step: 1, message, ...fields }, 'append');
+	}
+	function end(kind = 'completed') {
+		return emit('turn/end', { turn, reason: { kind } });
+	}
+	async function dispose() {
+		for (const callback of disposers.splice(0)) await callback();
+	}
+	context.after(dispose);
 	async function select(name) {
 		cwd = join(dshHome, name);
 		await mkdir(join(cwd, '.git'), { recursive: true });
 	}
 	await select('first');
 	return {
-		tool, preStep, select,
+		tool, preStep, select, requests, warnings, emit, reply, end, dispose, llm,
+		get session() { return session; },
+		respond: (callback) => { respond = callback; },
+		complete: (text, kind) => { reply([{ type: 'text', text }]); return end(kind); },
+		newSession() {
+			session = { ...session, id: session.id + '-new', header: {}, surface: { nodes: [] } };
+			turn = 0;
+		},
 		memoryDir: async () => (await resolveProjectLocation({ dshHome, projectRoot: cwd })).memoryDir,
 		execute: (args) => tool.execute(args, { agent }),
 		compact() { session.surface.nodes.length = 0; },
-		async turn({ step = 1, reject = false, empty = false } = {}) {
-			const messages = empty ? [] : [{ type: 'user/message', data: { content: 'hello' } }];
-			const decision = { kind: reject ? 'reject' : 'continue', messages };
-			const result = await preStep({ agent, messages, step, signal: new AbortController().signal }, async () => decision);
-			for (const message of result.messages) session.surface.nodes.push(history.push(message) - 1);
+		async turn({ step = 1, reject = false, empty = false, text = 'hello', source = 'user', blocks = [] } = {}) {
+			if (step === 1) emit('turn/start', { turn: ++turn });
+			const messages = empty ? [] : [{ role: 'user', source: { kind: source }, content: [{ type: 'text', text }, ...blocks] }];
+			const decision = { kind: reject ? 'reject' : 'enter', messages };
+			const result = await preStep({ agent, messages, turn, step, signal: new AbortController().signal }, async () => decision);
+			if (result.kind === 'reject') return;
+			for (const message of result.messages) emit('user/message', message, 'append');
 			const reminder = result.messages[messages.length];
 			if (!reminder) return undefined;
-			assert.equal(reminder.data.source.kind, 'project-memory');
-			return { source: reminder.data.source, text: reminder.data.content[0].text };
+			assert.equal(reminder.source.kind, 'project-memory');
+			return { source: reminder.source, text: reminder.content[0].text };
 		},
 	};
 }
@@ -144,4 +210,270 @@ test('disabled loader leaves the tool available and bounds the whole UTF-8 view'
 	assert.ok(Buffer.byteLength(view) <= 65536);
 	assert.match(view, /view truncated/u);
 	assert.ok(!view.includes('\uFFFD'));
+});
+
+const note = (key, text) => JSON.stringify({ memories: [{ key, text }] });
+const inputOf = (options) => JSON.parse(options.messages[0].content[0].text);
+
+test('a completed multi-step turn learns project facts without a memory call, then refreshes existing and new sessions', async (context) => {
+	const host = await simulate(context);
+	await host.execute({ command: 'create', path: 'MEMORY.md', file_text: 'private handwritten index' });
+	await host.turn({ text: '这个项目使用 pnpm。', blocks: [{ type: 'file', name: 'attachment' }] });
+	host.reply([{ type: 'text', text: 'intermediate plan' }, { type: 'tool-call', arguments: 'raw tool call' }]);
+	host.emit('tool/result', { content: [{ type: 'text', text: 'raw output' }] }, 'append');
+	await host.turn({ step: 2, source: 'runtime-context', text: 'synthetic reminder' });
+	host.emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'old summary' }] }, { op: 'replace' });
+	await host.turn({ step: 3, text: '用 test:ci。' });
+	host.reply([{ type: 'reasoning', text: 'hidden thoughts' }, { type: 'text', text: 'pnpm test:ci 已通过。' }]);
+	assert.equal(host.requests.length, 0);
+	host.respond(() => note('测试命令', '使用 pnpm test:ci。'));
+	await host.end();
+	await host.end(); // no replay of the same turn
+	assert.deepEqual(host.warnings, []);
+	assert.equal(host.requests.length, 1);
+	const [options] = host.requests;
+	assert.equal(options.sessionId, 'test-session');
+	assert.equal(options.purpose, 'project-memory');
+	assert.equal(options.provider, 'test-provider');
+	assert.equal(options.model, 'test-model');
+	assert.equal(options.reasoningEffort, 'low');
+	assert.equal(options.tools, undefined);
+	assert.equal(options.messages.length, 1);
+	assert.deepEqual(inputOf(options), { user: '这个项目使用 pnpm。\n用 test:ci。', answer: 'pnpm test:ci 已通过。', existing: {} });
+	const dir = await host.memoryDir();
+	assert.equal(await readFile(join(dir, 'MEMORY.md'), 'utf8'), 'private handwritten index');
+	assert.match((await host.turn()).text, /replaced[\s\S]+使用 pnpm test:ci。/u);
+	assert.equal(await host.turn(), undefined);
+	host.newSession();
+	const loaded = await host.turn();
+	assert.deepEqual(loaded.source.files, ['MEMORY.md', 'AUTO_MEMORY.md']);
+	assert.match(loaded.text, /使用 pnpm test:ci。/u);
+	assert.match(await host.execute({ command: 'view', path: 'AUTO_MEMORY.md' }), /测试命令/u);
+});
+
+test('new turns correct a stable key, deduplicate, and tolerate no new facts', async (context) => {
+	const host = await simulate(context);
+	for (const [key, value] of [['manager', 'npm'], ['manager', 'pnpm'], ['runner', 'pnpm'], ['manager', 'pnpm']]) {
+		host.respond(() => note(key, value));
+		await host.turn({ text: 'Please use ' + value });
+		await host.complete('Done.');
+	}
+	assert.deepEqual(inputOf(host.requests[1]).existing, { manager: 'npm' });
+	assert.deepEqual(inputOf(host.requests[3]).existing, { manager: 'pnpm' });
+	assert.equal(await host.turn(), undefined);
+	host.respond(() => '{"memories":[]}');
+	await host.complete('No changes.');
+	assert.equal(await host.turn(), undefined);
+	assert.equal(host.requests.length, 5);
+	assert.deepEqual(host.warnings, []);
+});
+
+test('no extraction for rejected, synthetic, incomplete, opted-out, secret or manually edited turns', async (context) => {
+	const host = await simulate(context);
+	for (const kind of ['aborted', 'error', 'blocked', 'max-tokens', 'interrupted', 'forked']) {
+		await host.turn();
+		await host.complete('result', kind);
+	}
+	for (const options of [
+		{ empty: true }, { reject: true }, { source: 'project-memory' }, { source: 'runtime-context' },
+		{ text: ' ' }, { text: '不要记住这次对话' }, { text: 'Please do not save this.' },
+		{ text: 'my api_key = sample' }, { text: '令牌是 abc' }, { text: 'sk-1234567890abcdef' },
+	]) {
+		await host.turn(options);
+		await host.complete('done');
+	}
+	await host.turn();
+	await host.complete('Authorization: Bearer example');
+	await host.turn();
+	host.reply([{ type: 'text', text: 'partial' }], { interrupted: true });
+	await host.end();
+	await host.turn();
+	host.reply([{ type: 'reasoning', text: 'private' }]);
+	await host.end();
+	await host.turn();
+	host.emit('tool/call', { name: 'memory', arguments: '{"command":"delete"}' });
+	await host.complete('Deleted notes.');
+	host.session.header.origin = 'subagent';
+	await host.turn();
+	await host.complete('done');
+	assert.deepEqual(host.requests, []);
+	assert.deepEqual(await readdir(await host.memoryDir()), []);
+});
+
+test('project switch mid-turn drops the mixed turn, a switch after completion never redirects a pending write', async (context) => {
+	const host = await simulate(context);
+	const first = await host.memoryDir();
+	await host.turn();
+	await host.select('second');
+	await host.complete('mixed');
+	await host.turn();
+	host.emit('workspace-root/change', { cwd: 'third' });
+	await host.complete('also mixed');
+	assert.deepEqual(host.requests, []);
+	const second = await host.memoryDir();
+	const response = Promise.withResolvers();
+	host.respond(() => response.promise);
+	await host.turn({ text: 'use SQLite' });
+	const work = host.complete('use SQLite');
+	await host.select('first');
+	response.resolve(note('db', 'SQLite'));
+	await work;
+	assert.deepEqual(await readdir(first), []);
+	assert.match(await readFile(join(second, 'AUTO_MEMORY.md'), 'utf8'), /SQLite/u);
+	assert.doesNotMatch((await host.turn()).text, /SQLite/u);
+});
+
+test('automatic extraction is optional and does not affect manual tools or loading', async (context) => {
+	const host = await simulate(context, { autoExtract: false });
+	await host.turn();
+	await host.complete('Use yarn.');
+	assert.deepEqual(host.requests, []);
+	assert.deepEqual(await readdir(await host.memoryDir()), []);
+	await host.execute({ command: 'create', path: 'user.md', file_text: 'manual only' });
+	assert.match((await host.turn()).text, /manual only/u);
+	assert.doesNotMatch(host.tool.description, /AUTO_MEMORY/u);
+	for (const [key, value] of [['autoExtract', 'false'], ['autoExtractTimeoutMs', 0], ['autoExtractTimeoutMs', 2 ** 31], ['maxAutoMemoryBytes', 0.5]]) {
+		assert.throws(() => apply({}, { [key]: value }), new RegExp(key));
+	}
+});
+
+test('failed, incomplete, or unsafe responses leave no file or transcript in diagnostics, then the next turn can succeed', async (context) => {
+	const host = await simulate(context);
+	const sensitive = 'PRIVATE_PROVIDER_TEXT';
+	const payload = note('runner', 'pnpm');
+	for (const invalid of [
+		() => { throw new Error(sensitive); },
+		() => 'response: ' + sensitive,
+		() => note('db', 'password=' + sensitive),
+		() => [{ type: 'text-delta', index: 0, text: payload }],
+		() => [{ type: 'text-delta', index: 0, text: payload }, { type: 'finish', reason: { kind: 'max-tokens' } }],
+		() => [{ type: 'block-end', index: 0, block: { type: 'tool-call' } }, { type: 'finish', reason: { kind: 'stop' } }],
+	]) {
+		host.respond(invalid);
+		await host.turn({ text: sensitive });
+		await host.complete('done');
+	}
+	assert.equal(host.warnings.length, 6);
+	assert.ok(!JSON.stringify(host.warnings).includes(sensitive));
+	assert.deepEqual(await readdir(await host.memoryDir()), []);
+	host.respond(() => [
+		{ type: 'block-end', index: 0, block: { type: 'reasoning', text: sensitive } },
+		{ type: 'block-end', index: 1, block: { type: 'text', text: payload } },
+		{ type: 'finish', reason: { kind: 'stop' } },
+	]);
+	await host.turn();
+	await host.complete('done');
+	assert.match((await host.turn()).text, /pnpm/u);
+});
+
+test('the background queue preserves correction order, never locks the tool during a model request, and honors intervening edits', async (context) => {
+	const host = await simulate(context);
+	const started = Promise.withResolvers();
+	const response = Promise.withResolvers();
+	host.respond(() => { started.resolve(); return response.promise; });
+	await host.turn();
+	const first = host.complete('npm');
+	await started.promise;
+	await host.execute({ command: 'create', path: 'manual.md', file_text: 'manual' });
+	await host.turn();
+	host.respond(() => note('manager', 'pnpm'));
+	const second = host.complete('pnpm');
+	assert.equal(host.requests.length, 1);
+	response.resolve(note('manager', 'npm'));
+	await Promise.all([first, second]);
+	assert.deepEqual(inputOf(host.requests[1]).existing, { manager: 'npm' });
+	const path = 'AUTO_MEMORY.md';
+	for (const command of ['str_replace', 'delete']) {
+		const ready = Promise.withResolvers();
+		const later = Promise.withResolvers();
+		host.respond(() => { ready.resolve(); return later.promise; });
+		await host.turn();
+		const delayed = host.complete('npm');
+		await ready.promise;
+		await host.execute({ command, path, old_str: 'pnpm', new_str: 'yarn' });
+		later.resolve(note('manager', 'npm'));
+		await delayed;
+		if (command === 'str_replace') assert.match(await host.execute({ command: 'view', path }), /yarn/u);
+	}
+	assert.deepEqual(await readdir(await host.memoryDir()), ['manual.md']);
+	assert.deepEqual(host.warnings, []);
+});
+
+test('an adapter that ignores cancellation cannot hold the queue or publish late after timeout or disposal', async context => {
+	for (const dispose of [true, false]) {
+		const host = await simulate(context, { autoExtractTimeoutMs: dispose ? 20000 : 150 });
+		const started = Promise.withResolvers();
+		const response = Promise.withResolvers();
+		host.respond(() => { started.resolve(); return response.promise; });
+		await host.turn();
+		const work = host.complete('done');
+		await started.promise;
+		if (dispose) await host.dispose();
+		await work;
+		assert.ok(host.requests[0].signal.aborted);
+		if (!dispose) assert.match(host.warnings[0], /timed out/u);
+		response.resolve(note('late', 'late text'));
+		assert.deepEqual(await readdir(await host.memoryDir()), []);
+	}
+});
+
+test('long turn fields retain complete UTF-8 characters and both ends, while secret detection runs before clipping', async context => {
+	const host = await simulate(context);
+	const long = '开始' + '🙂中'.repeat(1500) + '结束';
+	await host.turn({ text: long + ' password=unseen ' + long });
+	await host.complete(long);
+	assert.equal(host.requests.length, 0);
+	await host.turn({ text: long });
+	await host.complete(long);
+	const { user, answer } = inputOf(host.requests[0]);
+	for (const text of [user, answer]) {
+		assert.ok(Buffer.byteLength(text) <= 4096);
+		assert.ok(text.startsWith('开始') && text.endsWith('结束'));
+		assert.ok(!text.includes('\uFFFD'));
+	}
+});
+
+test('a user-owned AUTO_MEMORY.md is neither overwritten nor sent for extraction', async context => {
+	const host = await simulate(context);
+	const path = 'AUTO_MEMORY.md';
+	await host.execute({ command: 'create', path, file_text: 'my handwritten log' });
+	await host.turn();
+	await host.complete('done');
+	assert.deepEqual(host.requests, []);
+	assert.equal(await readFile(join(await host.memoryDir(), path), 'utf8'), 'my handwritten log');
+	assert.match(host.warnings[0], /AUTO_MEMORY.md/u);
+});
+
+test('recheck project ownership before a late response writes to disk', async context => {
+	const host = await simulate(context);
+	const ready = Promise.withResolvers();
+	const later = Promise.withResolvers();
+	host.respond(() => { ready.resolve(); return later.promise; });
+	await host.turn();
+	const dir = await host.memoryDir();
+	const pending = host.complete('completed');
+	await ready.promise;
+	const identity = join(dir, '..', '.project.json');
+	const changed = JSON.stringify({ path: join(dir, 'different-owner') });
+	await writeFile(identity, changed);
+	later.resolve(note('runner', 'private to the original project'));
+	await pending;
+	assert.deepEqual(await readdir(dir), []);
+	assert.equal(await readFile(identity, 'utf8'), changed);
+	assert.match(host.warnings[0], /saving/u);
+});
+
+test('skip unusable file budgets and ambiguous memory commands, allow read-only tool use', async context => {
+	const small = await simulate(context, { maxSourceBytes: 8 });
+	await small.turn();
+	await small.complete('done');
+	assert.deepEqual(small.requests, []);
+	const host = await simulate(context);
+	for (const args of ['malformed', '{"command":"view"}']) {
+		await host.turn();
+		host.emit('tool/call', { name: 'memory', arguments: args });
+		await host.complete('done');
+	}
+	assert.equal(host.requests.length, 1);
+	assert.deepEqual(host.warnings, []);
 });

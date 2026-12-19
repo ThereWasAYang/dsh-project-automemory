@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { readAutoMemory } from '../lib/auto-memory.js';
 import { withDirectoryLock } from '../lib/filesystem.js';
 import { encodeProjectSlug, resolveProjectLocation, sha1Hex } from '../lib/paths.js';
 import * as store from '../lib/store.js';
@@ -76,6 +77,24 @@ test('separate plugin processes share the same writer lock', async (context) => 
 	])));
 	const expected = writers.flatMap((writer) => Array.from({ length: 8 }, (_, i) => writer + i));
 	assert.deepEqual((await readFile(join(dir, 'notes.md'), 'utf8')).split('\n').sort(), expected);
+});
+
+test('automatic notes from separate processes merge even when all requests started with an empty file', async (context) => {
+	const dir = await temp(context);
+	const url = new URL('../lib/auto-memory.js', import.meta.url).href;
+	const script = [
+		'import { mergeAutoMemory } from ' + JSON.stringify(url) + ';',
+		'const before = { notes: new Map() };',
+		'const key = process.argv[2];',
+		'const notes = new Map([[key, "fact " + key], ["common", "shared fact"]]);',
+		'await mergeAutoMemory(process.argv[1], 2048, before, notes, new AbortController().signal);',
+	].join('\n');
+	const writers = ['alpha', 'beta', 'gamma'];
+	await Promise.all(writers.map(writer => promisify(execFile)(process.execPath, [
+		'--input-type=module', '-e', script, dir, writer,
+	])));
+	const { notes } = await readAutoMemory(dir, 2048);
+	assert.deepEqual(notes, new Map([['common', 'shared fact'], ...writers.map(key => [key, 'fact ' + key])]));
 });
 
 test('a writer can recover after another process exits while holding a lock', async (context) => {
