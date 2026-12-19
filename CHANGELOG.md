@@ -2,6 +2,11 @@
 
 [中文更新日志](loc_docs/CHANGELOG.zh.md)
 
+## 0.4.0 — 2026-12-19
+
+- Show recent automatically extracted notes for the current project in the Session panel. Expand any row to read the full note. The list refreshes when extraction finishes.
+- Choose 1–20 notes in the panel or set the default with `recentMemoryCount` (initially 5). Open the project memory folder directly or copy its path when no file manager is available.
+
 ## 0.3.0 — 2026-12-19
 
 - Automatically extract project preferences, decisions, commands and verified fixes after successful turns. This is enabled by default and uses up to one extra background request to the answering model per eligible turn. Set `autoExtract: false` to disable it.

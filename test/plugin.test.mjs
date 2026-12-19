@@ -3,7 +3,7 @@
  * peer modules when installed, so CI supplies only the interfaces used here.
  */
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,7 +27,9 @@ const peers = {
 			blocks() { return this.parts; }
 		}`,
 	'@deepseek-ai/dsh-home-paths': 'export const resolveDshHome = () => process.env.DSH_HOME, dshHomeDisplay = () => "~/.dsh"',
-	'@deepseek-ai/schemastery': 'const field = () => ({default: value => value}); export default {object: value => value, array: field, string: field, number: field, boolean: field}',
+	'@deepseek-ai/schemastery': `
+		const field = () => ({ min: field, max: field, step: field, default: value => value });
+		export default {object: value => value, array: field, string: field, number: field, boolean: field}`,
 };
 const hooks = registerHooks({
 	resolve(specifier, context, next) {
@@ -38,11 +40,11 @@ const hooks = registerHooks({
 const { apply } = await import('../index.js');
 hooks.deregister();
 
-async function simulate(context, config = {}) {
+async function simulate(context, config = {}, { web = true } = {}) {
 	const dshHome = await mkdtemp(join(tmpdir(), 'dsh-host-'));
 	context.after(() => rm(dshHome, { recursive: true, force: true }));
 	const oldHome = process.env.DSH_HOME;
-	let tool, turn = 0;
+	let tool, route, turn = 0;
 	const history = [];
 	const listeners = {};
 	const disposers = [];
@@ -74,14 +76,29 @@ async function simulate(context, config = {}) {
 	};
 	const agent = { get session() { return session; } };
 	let cwd;
+	const opened = [];
+	const desktopFiles = {
+		canOpen: () => true,
+		open: async ({ path }, signal) => { signal.throwIfAborted(); opened.push(path); },
+	};
+	const services = { llm, desktopFiles };
 	const ctx = {
 		workingDirectory: { get: (current) => { assert.equal(current, session); return cwd; } },
+		sessions: { get: (id) => id === session.id ? session : undefined },
+		connection: { fetch: { register(value) {
+			assert.equal(value.path, '/api/project-memory/recent');
+			assert.deepEqual(value.methods, ['GET', 'POST']);
+			route = value;
+			return () => { route = undefined; };
+		} } },
+		inject: (keys, fn) => { if (keys.every(key => key in ctx)) fn(ctx); },
 		effect: (fn) => { const dispose = fn(); if (dispose) disposers.push(dispose); },
-		get: (name) => { assert.equal(name, 'llm'); return llm; },
+		get: (name) => services[name],
 		tools: { register: (value) => { tool = value; } },
 		on: (name, fn) => { listeners[name] = fn; },
 		logger: { warn: (message, ...args) => { warnings.push([message, ...args].join(' ')); } },
 	};
+	if (!web) delete ctx.connection;
 	try {
 		process.env.DSH_HOME = dshHome;
 		apply(ctx, config);
@@ -116,6 +133,13 @@ async function simulate(context, config = {}) {
 	await select('first');
 	return {
 		tool, preStep, select, requests, warnings, emit, reply, end, dispose, llm,
+		services, opened, dshHome,
+		get cwd() { return cwd; },
+		get route() { return route; },
+		panel(params = {}, options = {}) {
+			const query = new URLSearchParams({ sessionId: session.id, ...params });
+			return route.fetch(new Request('http://localhost' + route.path + '?' + query, options));
+		},
 		get session() { return session; },
 		respond: (callback) => { respond = callback; },
 		complete: (text, kind) => { reply([{ type: 'text', text }]); return end(kind); },
@@ -476,4 +500,132 @@ test('skip unusable file budgets and ambiguous memory commands, allow read-only 
 	}
 	assert.equal(host.requests.length, 1);
 	assert.deepEqual(host.warnings, []);
+});
+
+const openFolder = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' };
+
+test('a profile without Web services keeps extraction and the memory tool', async context => {
+	const host = await simulate(context, {}, { web: false });
+	assert.equal(host.route, undefined);
+	host.respond(() => note('db', 'SQLite'));
+	await host.turn();
+	await host.complete('Use SQLite.');
+	assert.match(await host.execute({ command: 'view', path: 'AUTO_MEMORY.md' }), /SQLite/u);
+});
+
+test('panel reads only recent automatic entries, honors both count settings and follows project changes', async context => {
+	const host = await simulate(context, { recentMemoryCount: 2 });
+	const empty = await host.panel();
+	assert.equal(empty.status, 200);
+	assert.match(empty.headers.get('cache-control'), /no-store/u);
+	assert.deepEqual(await empty.json(), { items: [], defaultCount: 2, pending: false });
+	assert.deepEqual(await readdir(host.dshHome), ['first'], 'viewing the panel is read-only');
+	await host.execute({ command: 'create', path: 'MEMORY.md', file_text: 'handwritten' });
+	const entries = [{ key: 'db', text: 'SQLite' }, { key: '构建', text: '使用 pnpm' }, { key: '测试', text: 'node --test' }];
+	host.respond(() => JSON.stringify({ memories: entries }));
+	await host.turn();
+	await host.complete('done');
+	const read = async params => (await (await host.panel(params)).json()).items;
+	assert.deepEqual(await read(), entries.slice(0, 2));
+	assert.deepEqual(await read({ count: 1 }), entries.slice(0, 1));
+	assert.deepEqual(await read({ count: 20 }), entries);
+	assert.equal(host.requests.length, 1);
+	const first = await host.memoryDir();
+	await host.select('other');
+	assert.deepEqual(await read({ path: first, cwd: first }), []);
+	await host.select('first');
+	host.newSession();
+	assert.deepEqual(await read({ count: 3 }), entries);
+	await host.dispose();
+	assert.equal(host.route, undefined);
+});
+
+test('panel reports pending extraction through publication and displays a corrected topic first', async context => {
+	const host = await simulate(context);
+	const response = Promise.withResolvers();
+	host.respond(() => response.promise);
+	await host.turn();
+	const work = host.complete('remember this');
+	assert.deepEqual(await (await host.panel()).json(), { items: [], pending: true, defaultCount: 5 });
+	response.resolve(note('runner', 'npm'));
+	await work;
+	for (const [key, text] of [['db', 'SQLite'], ['runner', 'pnpm']]) {
+		host.respond(() => note(key, text));
+		await host.turn();
+		await host.complete(text);
+	}
+	assert.deepEqual(await (await host.panel()).json(), {
+		items: [{ key: 'runner', text: 'pnpm' }, { key: 'db', text: 'SQLite' }], pending: false, defaultCount: 5,
+	});
+});
+
+test('panel uses a saved session’s projected directory and releases the observation', async context => {
+	const host = await simulate(context, { autoExtract: false, projectRootMarkers: ['.root'] });
+	const projectRoot = host.cwd;
+	await mkdir(join(projectRoot, '.root'));
+	await mkdir(join(projectRoot, 'nested'));
+	const dir = await host.memoryDir();
+	await host.execute({ command: 'create', path: 'AUTO_MEMORY.md', file_text: '<!-- dsh-project-automemory:v1 -->\n- **runner**: npm\n' });
+	await host.select('other');
+	let releases = 0;
+	host.services.sessionQuery = {
+		async observeSession(id, { signal }) {
+			signal.throwIfAborted();
+			assert.equal(id, 'saved');
+			return {
+				header: { cwd: host.cwd },
+				projections: { values: { workingDirectory: join(projectRoot, 'nested') } },
+				[Symbol.dispose]() { releases++; },
+			};
+		},
+	};
+	const params = { sessionId: 'saved' };
+	assert.deepEqual((await (await host.panel(params)).json()).items, [{ key: 'runner', text: 'npm' }]);
+	assert.deepEqual(await (await host.panel(params, openFolder)).json(), { opened: true });
+	assert.deepEqual(host.opened, [dir]);
+	assert.equal(releases, 2);
+});
+
+test('opening creates only the verified memory folder even with automatic loading off', async context => {
+	const host = await simulate(context, { maxBytes: 0 });
+	assert.equal((await host.panel({}, { method: 'POST' })).status, 415);
+	assert.equal((await host.panel({ sessionId: 'missing' }, openFolder)).status, 404);
+	assert.deepEqual(host.opened, []);
+	const supplied = join(host.dshHome, 'unrelated');
+	const request = { ...openFolder, body: JSON.stringify({ path: supplied }) };
+	assert.deepEqual(await (await host.panel({ path: supplied }, request)).json(), { opened: true });
+	const dir = await host.memoryDir();
+	assert.deepEqual(host.opened, [dir]);
+	assert.deepEqual(await readdir(dir), []);
+	host.services.desktopFiles.canOpen = () => false;
+	assert.deepEqual(await (await host.panel({}, openFolder)).json(), { opened: false, directory: dir });
+	assert.equal(host.opened.length, 1);
+	await host.select('other');
+	host.services.desktopFiles.canOpen = () => true;
+	await host.panel({}, openFolder);
+	assert.deepEqual(host.opened, [dir, await host.memoryDir()]);
+	host.services.desktopFiles.open = () => { throw new Error('private diagnostic'); };
+	assert.deepEqual(await (await host.panel({}, openFolder)).json(), { opened: false, directory: await host.memoryDir() });
+});
+
+test('panel rejects invalid counts, unsafe directories and unmanaged file contents', async context => {
+	const host = await simulate(context);
+	for (const count of [0, 21, -1, 'invalid', 1.5]) {
+		assert.throws(() => apply({}, { recentMemoryCount: count }), /recentMemoryCount/u);
+		assert.equal((await host.panel({ count })).status, 400);
+	}
+	assert.equal((await host.panel({ sessionId: '../outside' })).status, 400);
+	await host.execute({ command: 'create', path: 'AUTO_MEMORY.md', file_text: 'sensitive handwritten text' });
+	const result = await host.panel();
+	assert.equal(result.status, 503);
+	assert.doesNotMatch(await result.text(), /sensitive|handwritten/u);
+	await host.select('other');
+	const dir = await host.memoryDir();
+	await symlink(host.dshHome, dir, process.platform === 'win32' ? 'junction' : 'dir');
+	for (const options of [{}, openFolder]) {
+		const response = await host.panel({}, options);
+		assert.equal(response.status, 503);
+		assert.ok(!(await response.text()).includes(host.dshHome));
+	}
+	assert.deepEqual(host.opened, []);
 });

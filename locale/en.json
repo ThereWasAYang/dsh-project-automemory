@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Project Memory",
-    "description": "Keeps private notes for each project under the DSH home. Extracts durable facts from completed turns, loads them into later conversations and provides the memory tool for manual edits."
+    "description": "Automatically saves and loads private notes for each project. Review recent memories and open the memory folder from the Session panel, or edit notes with the memory tool."
   }
 }

@@ -62,10 +62,10 @@ dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-如需固定到本次发布的版本，可在 Git 地址后加上 `#v0.3.0`。
+如需固定到本次发布的版本，可在 Git 地址后加上 `#v0.4.0`。
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.3.0
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.4.0
 ```
 
 **方式三：本地目录（开发用）**
@@ -101,10 +101,18 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
 - **项目路径**在 Windows 上按磁盘中的实际拼写识别，大小写不同的同一路径会使用同一份记忆。
 - **目录名**由项目绝对路径生成，除 `[A-Za-z0-9_-]` 外的字符替换成 `-`。若名称冲突，插件会依次尝试添加路径摘要的前 8 位和完整摘要。
 - **目录归属**由 `.project.json` 记录。如果标识损坏，或者非空目录缺少标识，插件会保留该目录，尝试使用归属明确的其他目录。若三个候选目录均无法使用，操作会报错。恢复旧记录前，请先备份新旧目录，核实项目路径，再手动合并需要的 Markdown 文件。
-- **自动加载**只读取 `memory/` 顶层不超过 `maxSourceBytes` 的 `*.md` 文件。优先加载 `indexFile`（默认 `MEMORY.md`），其余按文件名排序。总量超过 `maxBytes` 时，从末尾依次舍去整份文件，最后才截断首个文件。将 `maxBytes` 设为 0 可停用自动加载和自动提取，只保留工具。
+- **自动加载**只读取 `memory/` 顶层不超过 `maxSourceBytes` 的 `*.md` 文件。优先加载 `indexFile`（默认 `MEMORY.md`），其余按文件名排序。总量超过 `maxBytes` 时，从末尾依次舍去整份文件，最后才截断首个文件。将 `maxBytes` 设为 0 可停用自动加载和自动提取，记忆工具和会话面板仍可使用。
 - **每轮刷新**会检查当前项目、会话中的可见快照和文件状态。项目切换、内容变更或历史压缩导致快照消失时，插件会重新注入记忆。删除最后一个可加载文件时，会明确提示旧快照已失效。切换项目不会删除会话历史，如需完全分开上下文，请使用不同会话。
 
 注入内容是一条带 `source.kind = "project-memory"` 的普通 user 消息（`<system-reminder>` 包裹），因此可重放、可压缩、可恢复，与 DSH 会话日志机制一致。
+
+## 在会话面板查看记忆
+
+在支持会话面板的 DSH 桌面端或 Web 端，打开对话右上角的**会话面板**。**最近提取的记忆**默认排在「后台任务」下方，按从新到旧的顺序显示当前项目 `AUTO_MEMORY.md` 中的条目。点击任意一条可展开全文。后台提取完成后列表会自动刷新。
+
+- 在栏目底部选择**最近 5 条**可调整显示数量（1–20 条）。选择保存在当前客户端，选回配置的默认值即可取消覆盖。显示数量不影响存储容量、模型调用或上下文预算。
+- 点击**打开记忆目录**，在运行 DSH 的电脑上打开该项目的 `memory/` 文件夹。目录尚不存在时会自动创建。无法调用文件管理器时，可点击**复制路径**。
+- 只有 DSH 所有者能访问此栏目。关闭提取后仍可查看已有条目。手写的 `MEMORY.md` 等文件可在记忆目录里查看。
 
 ## 自动提取
 
@@ -156,6 +164,7 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
     autoExtract: true          # 任务完成后后台提取，设为 false 可关闭
     autoExtractTimeoutMs: 20000 # 提取超时（毫秒）
     maxAutoMemoryBytes: 6144   # 自动记忆文件上限，同时受 maxSourceBytes 限制
+    recentMemoryCount: 5       # 会话面板默认显示条数（1–20）
 ```
 
 ## 与 `AGENTS.md` 的关系
@@ -198,9 +207,9 @@ install_bundle  target = /path/to/dsh-project-automemory
 3. 确认已暂存本次发布的文件，再提交、打标签并推送。
 
 ```bash
-git commit -m "release: v0.3.0"
-git tag v0.3.0
-git push --atomic origin main v0.3.0
+git commit -m "release: v0.4.0"
+git tag v0.4.0
+git push --atomic origin main v0.4.0
 ```
 
 4. 发布到 npm（先运行 `npm login`）：

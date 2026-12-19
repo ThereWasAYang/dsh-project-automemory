@@ -26,6 +26,7 @@ import { renderMemoryContext } from './lib/render.js';
 import { loadMemorySnapshot, memoryDigest } from './lib/store.js';
 import { installAutoExtraction } from './lib/extract.js';
 import { MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
+import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'project-memory';
@@ -35,6 +36,7 @@ export const inject = ['tools', 'workingDirectory'];
 
 const DEFAULT_EXTRACT_TIMEOUT_MS = 20000;
 const DEFAULT_AUTO_MEMORY_BYTES = 6144;
+const DEFAULT_RECENT_COUNT = 5;
 
 /** Schemastery validation for the row's configuration. */
 export const Config = z.object({
@@ -45,6 +47,7 @@ export const Config = z.object({
   autoExtract: z.boolean().default(true),
   autoExtractTimeoutMs: z.number().default(DEFAULT_EXTRACT_TIMEOUT_MS),
   maxAutoMemoryBytes: z.number().default(DEFAULT_AUTO_MEMORY_BYTES),
+  recentMemoryCount: z.number().min(1).max(MAX_RECENT_COUNT).step(1).default(DEFAULT_RECENT_COUNT),
 });
 
 /** Source `kind` of the durable project-memory reminder message. */
@@ -88,6 +91,10 @@ function resolveRuntimeConfig(rowConfig) {
   if (!Number.isSafeInteger(maxAutoMemoryBytes) || maxAutoMemoryBytes < 1) {
     throw new TypeError('project-memory: maxAutoMemoryBytes must be a positive integer');
   }
+  const recentMemoryCount = rowConfig?.recentMemoryCount ?? DEFAULT_RECENT_COUNT;
+  if (!Number.isInteger(recentMemoryCount) || recentMemoryCount < 1 || recentMemoryCount > MAX_RECENT_COUNT) {
+    throw new TypeError(`project-memory: recentMemoryCount must be an integer from 1 to ${MAX_RECENT_COUNT}`);
+  }
   const markers = rowConfig?.projectRootMarkers ?? DEFAULT_PROJECT_ROOT_MARKERS;
   if (!Array.isArray(markers) || markers.length === 0 || markers.some((marker) => typeof marker !== 'string' || marker.length === 0 || /[\\/]/.test(marker))) {
     throw new TypeError('project-memory: projectRootMarkers must be a non-empty array of directory names');
@@ -104,6 +111,7 @@ function resolveRuntimeConfig(rowConfig) {
     autoExtract: autoExtract && maxBytes > 0 && autoMemoryLimit >= MIN_AUTO_MEMORY_BYTES,
     autoExtractTimeoutMs,
     maxAutoMemoryBytes: autoMemoryLimit,
+    recentMemoryCount,
     projectRootMarkers: [...markers],
     indexFile,
     dshHome,
@@ -192,9 +200,11 @@ async function composeMemoryMessage(config, states, session, location, signal) {
 export function apply(ctx, rowConfig) {
   const config = resolveRuntimeConfig(rowConfig);
   ctx.effect(() => ctx.tools.register(createMemoryTool({ ctx, config })), 'project-memory.tool');
+  const pending = new Map();
+  installMemoryPanel(ctx, config, pending);
   if (config.maxBytes <= 0) return;
   const sessionStates = new WeakMap();
-  const beginExtraction = config.autoExtract ? installAutoExtraction(ctx, config) : undefined;
+  const beginExtraction = config.autoExtract ? installAutoExtraction(ctx, config, pending) : undefined;
   ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
     const decision = await next();
     try {

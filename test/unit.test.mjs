@@ -204,7 +204,9 @@ test('resolveProjectLocation disambiguates slug collisions with a stable hash su
 	assert.equal(encodeProjectSlug(firstPath), encodeProjectSlug(secondPath));
 
 	const first = await resolveProjectLocation({ dshHome, projectRoot: firstPath });
+	assert.equal(await resolveProjectLocation({ dshHome, projectRoot: secondPath, create: false }), undefined);
 	const second = await resolveProjectLocation({ dshHome, projectRoot: secondPath });
+	assert.deepEqual(await resolveProjectLocation({ dshHome, projectRoot: secondPath, create: false }), second);
 	assert.notEqual(second.projectDir, first.projectDir);
 	assert.equal(second.slug, `${encodeProjectSlug(secondPath)}-${sha1Hex(secondPath).slice(0, 8)}`);
 	const secondIdentity = JSON.parse(await readFile(second.projectFile, 'utf8'));

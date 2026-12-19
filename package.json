@@ -1,11 +1,12 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.3.0",
-  "description": "Private project memory for DeepSeek Harness. Automatically extract durable notes from completed turns, load them across conversations and manage them with the memory tool.",
+  "version": "0.4.0",
+  "description": "Private project memory for DeepSeek Harness. Automatically extract and reload notes, review them in the Session panel and manage them with the memory tool.",
   "type": "module",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
@@ -71,6 +72,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
     }
   }
 }
