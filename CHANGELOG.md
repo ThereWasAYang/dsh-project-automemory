@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-19
+
+First npm release: `dsh-project-automemory` is published on the npm registry, so DSH can offer its native update button for the bundle. Git installs remain supported.
 
 - Serialize plugin writes across local processes and publish edits atomically.
 - Verify directory ownership at every fallback, reject linked parent directories and reuse the on-disk project path spelling on Windows.
 - Refresh memory when the active project changes, a file is rewritten with its timestamp preserved or the last eligible file is deleted.
 - Limit complete tool views to 65,536 UTF-8 bytes and align tool hints with the configured index and loading rules.
+- Handle Windows short path aliases and transient lock acquisition failures.
 - Run unit, concurrency and simulated host tests on Ubuntu and Windows.
 
 ## 0.2.0 — 2026-12-17

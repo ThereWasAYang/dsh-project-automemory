@@ -10,13 +10,33 @@
 
 设计取向参考 Claude Code 的 auto memory：项目私有、自动加载、模型可维护、人类可读。
 
-> 分发方式：**通过 GitHub（Git）安装**，不发布 npm 包。仓库内的 `index.js` / `lib/` 是可直接运行的 ES 模块，无构建步骤。
+> 分发方式：**npm 注册表**（`dsh-project-automemory`）；也支持从 GitHub（Git）安装。仓库内的 `index.js` / `lib/` 是可直接运行的 ES 模块，无构建步骤。
 
 ## 安装
 
 需要 DSH 版本 `^0.2.1-rc.5 || ^0.3.0-rc.2`（包内已声明 `engines.dsh`，不匹配的 DSH 版本会拒绝激活该 bundle）。
 
-**方式一：Git 安装（推荐）**
+**方式一：npm 安装（推荐）**
+
+在 DSH Web 的 **插件** 页面选择 **添加插件**，输入包名：
+
+```text
+dsh-project-automemory
+```
+
+或使用 CLI：
+
+```bash
+dsh plugin --profile <profile> add dsh-project-automemory
+```
+
+也可以让 agent 调 `plugin_manager`：
+
+```text
+install_bundle  target = dsh-project-automemory
+```
+
+**方式二：Git 安装**
 
 在 DSH Web 的 Plugins 页面选择从 Git 安装，输入仓库地址：
 
@@ -36,13 +56,13 @@ dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-固定到某个版本（推荐，避免跟随 main 漂移）：
+固定到某个版本：
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.1.1
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.2.1
 ```
 
-**方式二：本地目录（开发用）**
+**方式三：本地目录（开发用）**
 
 ```text
 install_bundle  target = /path/to/dsh-project-automemory
@@ -52,14 +72,13 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ### 更新
 
-DSH 目前只为 registry 包提供版本更新按钮，Git 安装需要"移除后重装"：
+- **npm 安装**：在 **插件 → 已安装 → dsh-project-automemory** 的详情页，DSH 会自动检查 npm 上的新版本；有新版本时点击右上角的 **更新到 x.y.z** 即可。
+- **Git 安装**：不显示这个版本检查；可在 **发现** 标签页的插件索引里更新，或先移除再重装：
 
 ```text
 remove_bundle   target = dsh-project-automemory
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
-
-或重新执行一次 CLI 的 `dsh plugin ... add <git 地址>` 前先 `remove`。
 
 ## 记忆目录
 
@@ -137,7 +156,7 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
 ```bash
 # 需要 Node.js 24+
 node --test                # 单元测试、并发测试及模拟 DSH 的插件入口测试
-npm pack --dry-run         # 可选：检查打包内容（本项目通过 Git 分发，不需要发布 npm）
+npm pack --dry-run         # 可选：检查将发布的 npm 包内容
 ```
 
 CI 在 Windows 和 Ubuntu 上运行测试。插件入口测试使用模拟的 DSH 接口，不需要安装宿主。
@@ -151,15 +170,22 @@ install_bundle  target = /path/to/dsh-project-automemory
 ## 发版（维护者）
 
 1. 更新 `package.json` 的 `version` 和 `CHANGELOG.md`；
-2. 提交并打标签推送：
+2. 运行测试并检查打包内容：`node --test` 和 `npm pack --dry-run`；
+3. 提交并打标签推送：
 
 ```bash
-git add -A && git commit -m "release: v0.1.1"
-git tag v0.1.1
+git add -A && git commit -m "release: v0.2.1"
+git tag v0.2.1
 git push origin main --tags
 ```
 
-3. 在 GitHub Releases 页面用该标签发布说明，用户即可按 `#v0.1.1` 固定安装。
+4. 发布到 npm（先运行 `npm login`）：
+
+```bash
+npm publish
+```
+
+5. 在 GitHub Releases 页面用该标签发布说明。
 
 ## 限制
 

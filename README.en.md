@@ -6,13 +6,33 @@ Memory lives outside the project directory, so it is not shared across projects 
 
 The design follows Claude Code's auto-memory approach: project-private, automatically loaded, model-maintained, human-readable.
 
-> Distribution: **install from GitHub (Git)**; there is no npm package. `index.js` and `lib/` are directly runnable ES modules with no build step.
+> Distribution: **npm registry** (`dsh-project-automemory`); installing from GitHub (Git) is also supported. `index.js` and `lib/` are directly runnable ES modules with no build step.
 
 ## Install
 
 Requires DSH `^0.2.1-rc.5 || ^0.3.0-rc.2` (`engines.dsh` is declared; incompatible DSH versions refuse to activate this bundle).
 
-**Option 1 — Git install (recommended)**
+**Option 1 — npm install (recommended)**
+
+On the DSH Web Plugins page choose **Add plugin** and enter the package name:
+
+```text
+dsh-project-automemory
+```
+
+Or use the CLI:
+
+```bash
+dsh plugin --profile <profile> add dsh-project-automemory
+```
+
+Or let an agent call `plugin_manager`:
+
+```text
+install_bundle  target = dsh-project-automemory
+```
+
+**Option 2 — Git install**
 
 Install from the DSH Web Plugins page by choosing the Git install option and entering the repository URL:
 
@@ -32,13 +52,13 @@ Or let an agent call `plugin_manager`:
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-Pin a release tag (recommended, so the install does not follow `main`):
+Pin a release tag:
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.1.1
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.2.1
 ```
 
-**Option 2 — local directory (development)**
+**Option 3 — local directory (development)**
 
 ```text
 install_bundle  target = /path/to/dsh-project-automemory
@@ -48,14 +68,13 @@ New conversations use it immediately; existing conversations load memory at thei
 
 ### Update
 
-DSH only offers a version-update action for registry packages, so Git installs are updated by removing and reinstalling:
+- **npm install**: open **Plugins → Installed → dsh-project-automemory**. DSH checks the npm registry automatically and shows **Update to x.y.z** at the top right when a newer version exists.
+- **Git install**: this version check is not shown; update from a **Discover** index entry, or remove and reinstall:
 
 ```text
 remove_bundle   target = dsh-project-automemory
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
-
-Or run the CLI `dsh plugin ... remove` followed by `add <git URL>` again.
 
 ## Memory directory
 
@@ -128,7 +147,7 @@ Move project-specific content out of `~/.dsh/AGENTS.md` into the matching projec
 ```bash
 # Node.js 24+
 node --test                # unit, concurrency and simulated plugin tests
-npm pack --dry-run         # optional: inspect packed contents (Git distribution, no npm release)
+npm pack --dry-run         # optional: inspect the npm package contents
 ```
 
 CI runs on Windows and Ubuntu. Plugin tests use a simulated DSH host and require no installed DSH runtime.
@@ -142,15 +161,22 @@ install_bundle  target = /path/to/dsh-project-automemory
 ## Release (maintainers)
 
 1. Bump `version` in `package.json` and update `CHANGELOG.md`.
-2. Commit, tag, and push:
+2. Run the tests and inspect the package: `node --test` and `npm pack --dry-run`.
+3. Commit, tag, and push:
 
 ```bash
-git add -A && git commit -m "release: v0.1.1"
-git tag v0.1.1
+git add -A && git commit -m "release: v0.2.1"
+git tag v0.2.1
 git push origin main --tags
 ```
 
-3. Publish release notes on GitHub for that tag; users pin it with `#v0.1.1`.
+4. Publish to npm (run `npm login` first):
+
+```bash
+npm publish
+```
+
+5. Publish release notes on GitHub for that tag.
 
 ## Limitations
 

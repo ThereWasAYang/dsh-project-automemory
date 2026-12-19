@@ -1,7 +1,7 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.2.0",
-  "description": "Per-project automatic memory for DeepSeek Harness (Git-distributed DSH bundle): private memory directories under the DSH home, auto-loaded every conversation, maintained through a memory tool.",
+  "version": "0.2.1",
+  "description": "Per-project automatic memory for DeepSeek Harness: private memory directories under the DSH home, auto-loaded every conversation, maintained through a memory tool.",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -71,6 +71,5 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
-  },
-  "private": true
+  }
 }
