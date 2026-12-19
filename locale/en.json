@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Project Memory",
-    "description": "Automatically saves and loads private notes for each project. Review recent memories and open the memory folder from the Session panel, or edit notes with the memory tool."
+    "description": "Automatically saves and loads private project notes, resolves duplicates and conflicts by meaning, and shows updates in chat. Review notes in the Session panel."
   }
 }

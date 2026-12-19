@@ -12,7 +12,8 @@
         projectRootMarkers:
           - .git
         indexFile: MEMORY.md
-        # One extra model request per eligible turn. Disable for manual writes only.
+        # Background extraction and semantic review, including explicit index edits.
+        # Set to false to disable all auxiliary model calls.
         autoExtract: true
         autoExtractTimeoutMs: 20000
         maxAutoMemoryBytes: 6144

@@ -14,14 +14,14 @@ async function temporaryDirectory(context) {
 }
 
 const signal = new AbortController().signal;
-const note = (key, text) => parseExtraction(JSON.stringify({ memories: [{ key, text }] }));
+const note = (key, text) => new Map(parseExtraction(JSON.stringify({ memories: [{ key, text }] })).memories.map(item => [item.key, item.text]));
 
 test('automatic extraction accepts only self-contained, bounded data', () => {
 	assert.deepEqual(note('构建工具', '用 pnpm。'), new Map([['构建工具', '用 pnpm。']]));
-	assert.equal(parseExtraction('```json\n{"memories":[]}\n```').size, 0);
+	assert.equal(parseExtraction('```json\n{"memories":[]}\n```').memories.length, 0);
 	const entry = { key: 'topic', text: 'a fact' };
 	for (const memories of [
-		undefined, 'some raw text', {}, [null], [entry, entry], [{ ...entry, path: 'MEMORY.md' }],
+		undefined, 'some raw text', {}, [null], [{ ...entry, path: 'MEMORY.md' }],
 		[{ ...entry, key: '../topic' }], [{ ...entry, key: 'bad\nkey' }], [{ ...entry, key: 'k'.repeat(49) }],
 		[1, 2, 3, 4].map(i => ({ key: 'item-' + i, text: 'entry' })),
 	]) assert.throws(() => parseExtraction(JSON.stringify({ memories })));

@@ -2,7 +2,12 @@
 
 [中文更新日志](loc_docs/CHANGELOG.zh.md)
 
-## 0.4.1 — Unreleased
+## 0.5.0 — 2026-12-20
+
+- Review explicit and automatic notes together by meaning. Workspace conventions take precedence, followed by explicit notes and then automatic notes. Newer information wins within a source.
+- Remove superseded entries and retire obsolete automatic facts with direct evidence. Automatic proposals that contradict explicit notes are silently discarded.
+- Show non-blocking updates in Web chat. When a newer explicit note replaces an earlier one, repeat the update at the end of the completed reply.
+- Background reviews now include project index entries and workspace conventions already loaded by DSH. Explicit index writes can trigger additional reviews. Set `autoExtract: false` to disable auxiliary model calls.
 
 - Fix an empty Session panel after the `memory` tool saves a note to `MEMORY.md`. Project memory now shows both index and automatic notes, with the source visible when expanded.
 - Label the count selector “Up to 5” to clarify that it sets the combined display limit.

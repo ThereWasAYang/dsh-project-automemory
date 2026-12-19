@@ -150,11 +150,11 @@ async function simulate(context, config = {}, { web = true } = {}) {
 		memoryDir: async () => (await resolveProjectLocation({ dshHome, projectRoot: cwd })).memoryDir,
 		execute: (args) => tool.execute(args, { agent }),
 		compact() { session.surface.nodes.length = 0; },
-		async turn({ step = 1, reject = false, empty = false, text = 'hello', source = 'user', blocks = [] } = {}) {
+		async turn({ modelSelection, step = 1, reject = false, empty = false, text = 'hello', source = 'user', blocks = [] } = {}) {
 			if (step === 1) emit('turn/start', { turn: ++turn });
 			const messages = empty ? [] : [{ role: 'user', source: { kind: source }, content: [{ type: 'text', text }, ...blocks] }];
 			const decision = { kind: reject ? 'reject' : 'enter', messages };
-			const result = await preStep({ agent, messages, turn, step, signal: new AbortController().signal }, async () => decision);
+			const result = await preStep({ agent, messages, turn, step, modelSelection, signal: new AbortController().signal }, async () => decision);
 			if (result.kind === 'reject') return;
 			for (const message of result.messages) emit('user/message', message, 'append');
 			const reminder = result.messages[messages.length];
@@ -236,7 +236,10 @@ test('disabled loader leaves the tool available and bounds the whole UTF-8 view'
 	assert.ok(!view.includes('\uFFFD'));
 });
 
-const note = (key, text) => JSON.stringify({ memories: [{ key, text }] });
+const note = (key, text, relations = []) => JSON.stringify({ memories: [{ key, text }], relations });
+const review = (relations, expired = []) => JSON.stringify({ memories: [], relations, expired });
+const status = async host => (await (await host.panel({ updates: 1 })).json());
+const modelSelection = { provider: 'test-provider', model: 'test-model' };
 const inputOf = (options) => JSON.parse(options.messages[0].content[0].text);
 
 test('a completed multi-step turn learns project facts without a memory call, then refreshes existing and new sessions', async (context) => {
@@ -263,7 +266,8 @@ test('a completed multi-step turn learns project facts without a memory call, th
 	assert.equal(options.reasoningEffort, 'low');
 	assert.equal(options.tools, undefined);
 	assert.equal(options.messages.length, 1);
-	assert.deepEqual(inputOf(options), { user: '这个项目使用 pnpm。\n用 test:ci。', answer: 'pnpm test:ci 已通过。', existing: {} });
+	assert.deepEqual(inputOf(options), { user: '这个项目使用 pnpm。\n用 test:ci。', answer: 'pnpm test:ci 已通过。', workspace: [], previous: [], automatic: [],
+		saved: [{ id: 'm0', key: 'MEMORY.md', text: 'private handwritten index' }] });
 	const dir = await host.memoryDir();
 	assert.equal(await readFile(join(dir, 'MEMORY.md'), 'utf8'), 'private handwritten index');
 	assert.match((await host.turn()).text, /replaced[\s\S]+使用 pnpm test:ci。/u);
@@ -277,13 +281,13 @@ test('a completed multi-step turn learns project facts without a memory call, th
 
 test('new turns correct a stable key, deduplicate, and tolerate no new facts', async (context) => {
 	const host = await simulate(context);
-	for (const [key, value] of [['manager', 'npm'], ['manager', 'pnpm'], ['runner', 'pnpm'], ['manager', 'pnpm']]) {
-		host.respond(() => note(key, value));
+	for (const [key, value, kind] of [['manager', 'npm'], ['manager', 'pnpm', 'conflict'], ['runner', 'pnpm', 'duplicate'], ['manager', 'pnpm', 'duplicate']]) {
+		host.respond(() => note(key, value, kind ? [[kind, 'n0', 'a0']] : []));
 		await host.turn({ text: 'Please use ' + value });
 		await host.complete('Done.');
 	}
-	assert.deepEqual(inputOf(host.requests[1]).existing, { manager: 'npm' });
-	assert.deepEqual(inputOf(host.requests[3]).existing, { manager: 'pnpm' });
+	assert.deepEqual(inputOf(host.requests[1]).automatic, [{ id: 'a0', key: 'manager', text: 'npm' }]);
+	assert.deepEqual(inputOf(host.requests[3]).automatic, [{ id: 'a0', key: 'manager', text: 'pnpm' }]);
 	assert.equal(await host.turn(), undefined);
 	host.respond(() => '{"memories":[]}');
 	await host.complete('No changes.');
@@ -400,12 +404,12 @@ test('the background queue preserves correction order, never locks the tool duri
 	await started.promise;
 	await host.execute({ command: 'create', path: 'manual.md', file_text: 'manual' });
 	await host.turn();
-	host.respond(() => note('manager', 'pnpm'));
+	host.respond(() => note('manager', 'pnpm', [['conflict', 'n0', 'a0']]));
 	const second = host.complete('pnpm');
 	assert.equal(host.requests.length, 1);
 	response.resolve(note('manager', 'npm'));
 	await Promise.all([first, second]);
-	assert.deepEqual(inputOf(host.requests[1]).existing, { manager: 'npm' });
+	assert.deepEqual(inputOf(host.requests[1]).automatic, [{ id: 'a0', key: 'manager', text: 'npm' }]);
 	const path = 'AUTO_MEMORY.md';
 	for (const command of ['str_replace', 'delete']) {
 		const ready = Promise.withResolvers();
@@ -415,7 +419,7 @@ test('the background queue preserves correction order, never locks the tool duri
 		const delayed = host.complete('npm');
 		await ready.promise;
 		await host.execute({ command, path, old_str: 'pnpm', new_str: 'yarn' });
-		later.resolve(note('manager', 'npm'));
+		later.resolve(note('manager', 'npm', [['conflict', 'n0', 'a0']]));
 		await delayed;
 		if (command === 'str_replace') assert.match(await host.execute({ command: 'view', path }), /yarn/u);
 	}
@@ -523,7 +527,9 @@ test('panel shows explicit memory tool writes, including separate bullets under 
 	host.emit('tool/call', { name: 'memory', arguments: JSON.stringify(args) });
 	await host.execute(args);
 	await host.complete('已保存到项目记忆。');
-	assert.equal(host.requests.length, 0);
+	assert.equal(host.requests.length, 1);
+	assert.equal(inputOf(host.requests[0]).user, undefined);
+	assert.equal(inputOf(host.requests[0]).answer, undefined);
 	const entries = [
 		{ key: '协作约定', text: '变更需要评审。', file: path },
 		{ key: '协作约定', text: '提交前运行测试。', file: path },
@@ -549,7 +555,7 @@ test('panel combines saved and automatic entries, honors both count settings and
 	const stamp = new Date('2026-01-01T00:00:00Z');
 	await utimes(join(first, 'MEMORY.md'), stamp, stamp);
 	const entries = [{ key: 'db', text: 'SQLite' }, { key: '构建', text: '使用 pnpm' }, { key: '测试', text: 'node --test' }];
-	host.respond(() => JSON.stringify({ memories: entries }));
+	host.respond(() => JSON.stringify({ memories: entries, relations: [] }));
 	await host.turn();
 	await host.complete('done');
 	const read = async params => (await (await host.panel(params)).json()).items;
@@ -642,7 +648,7 @@ test('panel reports pending extraction through publication and displays a correc
 	response.resolve(note('runner', 'npm'));
 	await work;
 	for (const [key, text] of [['db', 'SQLite'], ['runner', 'pnpm']]) {
-		host.respond(() => note(key, text));
+		host.respond(() => note(key, text, key === 'runner' ? [['conflict', 'n0', 'a1']] : []));
 		await host.turn();
 		await host.complete(text);
 	}
@@ -720,4 +726,336 @@ test('panel rejects invalid counts, unsafe directories and unmanaged file conten
 		assert.ok(!(await response.text()).includes(host.dshHome));
 	}
 	assert.deepEqual(host.opened, []);
+});
+
+const autoHeader = '<!-- dsh-project-automemory:v1 -->\n';
+const create = (host, path, file_text) => host.execute({ command: 'create', path, file_text });
+const auto = (host, ...lines) => create(host, 'AUTO_MEMORY.md', autoHeader + lines.map(line => '- ' + line + '\n').join(''));
+const contents = async (host, file = 'AUTO_MEMORY.md') => readFile(join(await host.memoryDir(), file), 'utf8');
+
+test('semantic corrections replace differently named automatic facts, duplicates are silent and unrelated key collisions survive', async context => {
+	const host = await simulate(context);
+	await auto(host, '**package**: Install with npm.', '**style**: Indentation is two spaces.', '**database**: SQLite');
+	await host.turn({ text: '新依赖统一用 pnpm 安装。缩进还是两个空格。' });
+	host.respond(() => JSON.stringify({
+		memories: [{ key: '工具链', text: '安装依赖使用 pnpm。' }, { key: '格式', text: '缩进为两格。' }, { key: 'database', text: 'Test data is synthetic.' }],
+		relations: [['conflict', 'n0', 'a0'], ['duplicate', 'a1', 'n1']],
+	}));
+	await host.complete('已验证。');
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host), autoHeader + '- **工具链**: 安装依赖使用 pnpm。\n- **database-2**: Test data is synthetic.\n- **style**: Indentation is two spaces.\n- **database**: SQLite\n');
+	const { updates } = await status(host);
+	assert.equal(updates.length, 1);
+	assert.deepEqual(updates[0].changes, ['automatic']);
+	assert.equal(updates[0].turn, 1);
+	assert.doesNotMatch(JSON.stringify(updates), /npm|SQLite|project|[\\/]/u);
+	assert.doesNotMatch((await host.turn()).text, /Install with npm/u);
+});
+
+test('workspace guidance and explicit facts veto automatic proposals silently, including collateral auto deletions', async context => {
+	const host = await simulate(context);
+	await create(host, 'MEMORY.md', '# Backend\n- **迁移**: 数据库用 SQLite。\n- Run tests before each commit.');
+	await auto(host, '**other**: Keep demo data.');
+	const reminder = await host.turn();
+	assert.match(reminder.text, /AGENTS\.md.*MEMORY\.md.*AUTO_MEMORY\.md.*Newer/u);
+	host.emit('user/message', { source: { kind: 'agent-instructions', baseline: true }, content: [{ type: 'text', text: 'AGENTS.md: docs go to loc_docs/' }] }, 'append');
+	host.respond(() => JSON.stringify({
+		memories: [{ key: 'driver', text: 'Use Postgres.' }, { key: '检查', text: '提交前测试。' }, { key: 'docs', text: 'Write docs to tmp.' }],
+		relations: [['conflict', 'n0', 'm1'], ['conflict', 'n0', 'a0'], ['duplicate', 'n1', 'm0'], ['conflict', 'w0', 'n2']],
+	}));
+	await host.complete('done');
+	const input = inputOf(host.requests[0]);
+	assert.equal(input.workspace[0].text, 'AGENTS.md: docs go to loc_docs/');
+	assert.equal(input.saved[1].heading, 'Backend');
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host), autoHeader + '- **other**: Keep demo data.\n');
+	assert.deepEqual((await status(host)).updates, []);
+	assert.equal(await host.turn(), undefined);
+});
+
+test('an explicit create clears conflicts and duplicates in AUTO_MEMORY without blocking the next step', async context => {
+	const host = await simulate(context);
+	await auto(host, '**build**: Run npm ci.', '**locale**: Write comments in Chinese.', '**db**: SQLite');
+	const ready = Promise.withResolvers();
+	const answer = Promise.withResolvers();
+	host.respond(() => { ready.resolve(); return answer.promise; });
+	await host.turn({ text: '保存两条约定', modelSelection });
+	const path = 'MEMORY.md';
+	const args = { command: 'create', path, file_text: '- 安装依赖使用 pnpm。\n- 用中文写注释。\n' };
+	host.emit('tool/call', { name: 'memory', arguments: JSON.stringify(args) });
+	assert.match(await host.execute(args), /Created/u);
+	await ready.promise;
+	assert.equal((await status(host)).pending, true);
+	assert.equal(await host.turn({ step: 2, empty: true }), undefined);
+	await create(host, 'topic.md', 'concurrent');
+	assert.deepEqual((await status(host)).updates, []);
+	answer.resolve(review([['conflict', 'm1', 'a0'], ['duplicate', 'm0', 'a1']]));
+	await host.complete('done');
+	assert.equal(host.requests.length, 1);
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host), autoHeader + '- **db**: SQLite\n');
+	assert.equal(await contents(host, path), args.file_text);
+	assert.deepEqual((await status(host)).updates[0].changes, ['promoted']);
+	assert.equal(inputOf(host.requests[0]).user, undefined);
+});
+
+test('a prepended explicit correction wins, preserving Markdown, unrelated items, BOM and CRLF and marking that turn for the final footer', async context => {
+	const host = await simulate(context, { indexFile: 'START.md' });
+	const path = 'START.md';
+	const header = '\uFEFF---\r\ntitle: private\r\n---\r\n## Build\r\n';
+	const trailer = '<!-- do not change -->\r\n~~~\r\n- sample\r\n~~~\r\n- password: hidden\r\n- Keep this.\r\n';
+	await create(host, path, header + '- **manager**: Use npm.\r\n- **语言**: 使用中文。\r\n' + trailer);
+	await auto(host, '**old**: Install using yarn.');
+	await host.turn({ text: '记住新的偏好', modelSelection });
+	host.respond(() => review([['conflict', 'm1', 'm4'], ['duplicate', 'm0', 'm3'], ['conflict', 'm1', 'a0']]));
+	const insert_text = '- 依赖改用 pnpm。\r\n- Chinese is preferred.\r';
+	await host.execute({ command: 'insert', path: '/memories/START.md', insert_line: 4, insert_text });
+	await host.complete('Saved.');
+	const input = inputOf(host.requests[0]);
+	assert.deepEqual(input.saved.map(item => item.text), ['Chinese is preferred.', '依赖改用 pnpm。', 'Keep this.', '使用中文。', 'Use npm.']);
+	assert.doesNotMatch(JSON.stringify(input), /private|sample|do not change|hidden/u);
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host, path), header + insert_text + '\n' + trailer);
+	assert.equal(await contents(host), autoHeader);
+	const { updates } = await status(host);
+	assert.equal(updates.length, 1);
+	assert.deepEqual(updates[0].changes, ['saved', 'promoted']);
+	assert.equal(updates[0].turn, 1);
+	await host.turn();
+	assert.equal((await status(host)).updates[0].turn, 1);
+	await host.select('other');
+	assert.deepEqual((await status(host)).updates, []);
+	host.newSession();
+	assert.deepEqual((await status(host)).updates, []);
+});
+
+test('an in-place correction compares the removed fact with the final edited entry and distinguishes rewording', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, '## Tests\n- Execute npm test before merging.\n');
+	await host.turn();
+	host.reply([{ type: 'tool-call' }]);
+	host.respond(() => review([['conflict', 'p0', 'm0']]));
+	await host.execute({ command: 'str_replace', path, old_str: 'npm test', new_str: 'vitest run' });
+	await host.complete('Corrected.');
+	const { previous, saved } = inputOf(host.requests[0]);
+	assert.equal(previous[0].text, 'Execute npm test before merging.');
+	assert.equal(saved[0].text, 'Execute vitest run before merging.');
+	assert.deepEqual((await status(host)).updates[0].changes, ['saved']);
+	await host.turn();
+	host.respond(() => review([]));
+	await host.execute({ command: 'str_replace', path, old_str: 'Execute', new_str: 'Run' });
+	await host.complete('Reworded.');
+	assert.equal((await status(host)).updates.length, 1);
+	assert.equal(await contents(host, path), '## Tests\n- Run vitest run before merging.\n');
+});
+
+test('clean obsolete and duplicate history without extracting a new note', async context => {
+	const host = await simulate(context);
+	await auto(host, '**legacy**: Use old proxy.', '**new**: 用中文写注释。', '**language**: Comments in Chinese.');
+	await host.turn({ text: '旧代理已经下线。' });
+	host.respond(() => review([['duplicate', 'a1', 'a2']], [['a0', '旧代理已经下线']]));
+	await host.complete('收到。');
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host), autoHeader + '- **new**: 用中文写注释。\n');
+	assert.deepEqual((await status(host)).updates[0].changes, ['expired']);
+});
+
+test('invalid model decisions and injected deletion instructions cannot alter either file or announce success', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, '- first\n- second\n');
+	await auto(host, '**legacy**: Old note.');
+	for (const output of [
+		review([['conflict', 'a0', 'm1'], ['conflict', 'm0', 'unknown']]),
+		review([['conflict', 'a0', 'a0']]), review([['delete', 'm0', 'm1']]),
+		review([['duplicate', 'm0', 'a0'], ['conflict', 'a0', 'm0']]),
+		review([], [['m0', 'hello']]), review([], [['a0', 'fabricated evidence']]),
+		'{"memories":[],"delete":"MEMORY.md"}', '{"memories":[{"key":"legacy","text":"replacement"}]}',
+	]) {
+		await host.turn();
+		host.respond(() => output);
+		await host.complete('done');
+	}
+	assert.equal(host.warnings.length, 8);
+	await host.turn();
+	host.respond(() => review([['conflict', 'm0', 'm1']]));
+	await host.complete('do not delete explicit history based on an automatic proposal');
+	assert.equal(await contents(host, path), '- first\n- second\n');
+	assert.equal(await contents(host), autoHeader + '- **legacy**: Old note.\n');
+	assert.deepEqual((await status(host)).updates, []);
+});
+
+test('a concurrent index change invalidates both files of a pending review and suppresses notices', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, '- Use npm.\n');
+	await auto(host, '**manager**: Use yarn.');
+	const ready = Promise.withResolvers();
+	const response = Promise.withResolvers();
+	host.respond(() => { ready.resolve(); return response.promise; });
+	await host.turn({ modelSelection });
+	await host.execute({ command: 'insert', path, insert_line: 1, insert_text: '- Use pnpm.' });
+	await ready.promise;
+	const external = '- Decided externally.\n';
+	await writeFile(join(await host.memoryDir(), path), external);
+	response.resolve(review([['conflict', 'm0', 'm1'], ['conflict', 'm0', 'a0']]));
+	await host.complete('Saved.');
+	assert.equal(await contents(host, path), external);
+	assert.equal(await contents(host), autoHeader + '- **manager**: Use yarn.\n');
+	assert.deepEqual((await status(host)).updates, []);
+});
+
+test('a later edit during an earlier review retains the real order of both edits instead of file order', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, '- npm installs packages.\n');
+	const started = Promise.withResolvers();
+	const slow = Promise.withResolvers();
+	host.respond(() => { started.resolve(); return slow.promise; });
+	await host.turn({ modelSelection });
+	await host.execute({ command: 'insert', path, insert_line: 0, insert_text: '- Install using pnpm.' });
+	await started.promise;
+	await host.execute({ command: 'insert', path, insert_line: 0, insert_text: '- Use SQLite.' });
+	host.respond(() => review([['conflict', 'm1', 'm2']]));
+	slow.resolve(review([['conflict', 'm0', 'm1']]));
+	await host.complete('done');
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host, path), '- Use SQLite.\n- Install using pnpm.\n');
+	assert.deepEqual((await status(host)).updates.map(item => item.changes), [['saved']]);
+});
+
+test('new explicit notes added outside the tool take priority on the next review', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, '- Use npm.\n- Keep tests.\n');
+	await host.turn();
+	await host.complete('hello');
+	await writeFile(join(await host.memoryDir(), path), '- 改用 pnpm 安装依赖。\n- Use npm.\n- Keep tests.\n');
+	await host.turn();
+	host.respond(() => note('installer', 'Use yarn.', [['conflict', 'n0', 'm0'], ['conflict', 'm0', 'm2']]));
+	await host.complete('done');
+	assert.deepEqual(host.warnings, []);
+	assert.equal(inputOf(host.requests[1]).saved[0].changed, true);
+	assert.equal(await contents(host, path), '- 改用 pnpm 安装依赖。\n- Keep tests.\n');
+	assert.deepEqual(await readdir(await host.memoryDir()), [path]);
+	assert.deepEqual((await status(host)).updates[0].changes, ['saved']);
+});
+
+test('an oversized replacement cannot delete the automatic fact it would replace or announce success', async context => {
+	const host = await simulate(context, { maxAutoMemoryBytes: 55 });
+	await auto(host, '**old**: npm');
+	await host.turn();
+	host.respond(() => note('manager', 'This project now uses pnpm instead of npm.', [['conflict', 'n0', 'a0']]));
+	await host.complete('done');
+	assert.equal(await contents(host), autoHeader + '- **old**: npm\n');
+	assert.deepEqual((await status(host)).updates, []);
+	assert.deepEqual(host.warnings, []);
+});
+
+test('independent proposals can share a topic key, equivalent proposals collapse, and a replay is idempotent', async context => {
+	const host = await simulate(context);
+	const key = '构'.repeat(48);
+	const memories = [{ key, text: 'Web uses pnpm.' }, { key, text: 'Backend uses uv.' }, { key: '前端', text: '前端使用 pnpm。' }];
+	await host.turn();
+	host.respond(() => JSON.stringify({ memories, relations: [['duplicate', 'n0', 'n2']] }));
+	await host.complete('done');
+	const before = await contents(host);
+	assert.equal(before, autoHeader + '- **' + key + '**: Web uses pnpm.\n- **' + '构'.repeat(46) + '-2**: Backend uses uv.\n');
+	await host.turn();
+	host.respond(() => note(key, 'Web uses pnpm.'));
+	await host.complete('repeated');
+	assert.equal(await contents(host), before);
+	assert.deepEqual((await status(host)).updates, []);
+	assert.deepEqual(host.warnings, []);
+});
+
+test('a disabled or opted-out turn never sends explicit notes to a reviewer', async context => {
+	for (const config of [{ autoExtract: false }, {}]) {
+		const host = await simulate(context, config);
+		await host.turn({ text: config.autoExtract === false ? 'save' : '不要记住这个对话', modelSelection });
+		await create(host, 'MEMORY.md', '- First.\n- Second.\n');
+		await host.complete('done');
+		assert.equal(host.requests.length, 0);
+	}
+});
+
+test('a semantic review cannot reintroduce deleted active notes or save freeform model edits', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, '- demo\n');
+	await host.turn({ modelSelection });
+	host.respond(() => note('extra', 'unwanted automatic fact', [['conflict', 'm0', 'm1']]));
+	await host.execute({ command: 'insert', path, insert_text: '- other', insert_line: 1 });
+	await host.complete('done');
+	assert.equal(host.warnings.length, 1);
+	assert.deepEqual(await readdir(await host.memoryDir()), [path]);
+	assert.equal(await contents(host, path), '- demo\n- other\n');
+	assert.deepEqual((await status(host)).updates, []);
+});
+
+test('inserting an unlabelled line still compares it with a previously unlabelled paragraph', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, 'Documents go in docs.');
+	await host.turn({ modelSelection });
+	host.respond(() => review([['conflict', 'm0', 'm1']]));
+	await host.execute({ command: 'insert', path, insert_line: 0, insert_text: '文档统一放在 loc_docs/。' });
+	await host.complete('done');
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host, path), '文档统一放在 loc_docs/。\n');
+	assert.deepEqual((await status(host)).updates[0].changes, ['saved']);
+});
+
+test('duplicate-only explicit saves consolidate quietly and skip every unrelated file', async context => {
+	const host = await simulate(context);
+	const path = 'MEMORY.md';
+	await create(host, path, '- Run tests before pushing.\n');
+	await auto(host, '**test**: Test before a push.');
+	await create(host, 'private.md', '- Do not send this topic.');
+	await host.turn({ modelSelection });
+	host.respond(() => review([['duplicate', 'm0', 'm1'], ['duplicate', 'm0', 'a0']]));
+	await host.execute({ command: 'insert', path, insert_line: 1, insert_text: '- 推送前先跑测试。' });
+	await host.complete('done');
+	assert.deepEqual(host.warnings, []);
+	assert.equal(await contents(host, path), '- 推送前先跑测试。\n');
+	assert.equal(await contents(host), autoHeader);
+	assert.doesNotMatch(JSON.stringify(host.requests), /Do not send/u);
+	assert.deepEqual((await status(host)).updates, []);
+});
+
+test('a timed out manual review preserves the explicit write and never publishes a late removal', async context => {
+	const host = await simulate(context, { autoExtractTimeoutMs: 180 });
+	const start = Promise.withResolvers();
+	const answer = Promise.withResolvers();
+	await auto(host, '**pm**: Use yarn.');
+	await host.turn({ modelSelection });
+	host.respond(() => { start.resolve(); return answer.promise; });
+	await create(host, 'MEMORY.md', '- Use pnpm.\n');
+	await start.promise;
+	await host.complete('done');
+	answer.resolve(review([['conflict', 'm0', 'a0']]));
+	assert.match(host.warnings[0], /timed out/u);
+	assert.equal(await contents(host, 'MEMORY.md'), '- Use pnpm.\n');
+	assert.match(await contents(host), /yarn/u);
+	assert.deepEqual((await status(host)).updates, []);
+});
+
+test('malformed, linked or over-budget explicit input does not weaken the saved-note veto', async context => {
+	const host = await simulate(context);
+	const dir = await host.memoryDir();
+	const path = join(dir, 'MEMORY.md');
+	await auto(host, '**pm**: Use yarn.');
+	for (const content of [Buffer.from([0xff]), 'a'.repeat(65537)]) {
+		await writeFile(path, content);
+		await host.turn();
+		await host.complete('done');
+	}
+	await host.execute({ command: 'delete', path: 'MEMORY.md' });
+	await symlink(host.dshHome, path, process.platform === 'win32' ? 'junction' : 'dir');
+	await host.turn();
+	await host.complete('done');
+	assert.equal(host.requests.length, 0);
+	assert.match(await contents(host), /yarn/u);
+	assert.deepEqual((await status(host)).updates, []);
 });

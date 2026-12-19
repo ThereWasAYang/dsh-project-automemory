@@ -6,7 +6,7 @@ Per-project automatic memory for [DeepSeek Harness](https://github.com/deepseek-
 
 For example, if you explain that this repository uses pnpm and the assistant verifies that CI runs `pnpm test:ci`, the next conversation can pick up that convention even if the assistant never called `memory`.
 
-> **Extraction is enabled by default.** It can make one extra request to the answering model per eligible turn and may incur usage charges. Set `autoExtract: false` to keep automatic loading and the tool without the extra requests. See [Automatic extraction](#automatic-extraction).
+> **Extraction and semantic review are enabled by default.** Auxiliary requests to the session model may incur charges. Starting in 0.5.0 they include notes from the project index and workspace conventions already loaded by DSH. Set `autoExtract: false` to disable these requests while keeping automatic loading and the `memory` tool. See [Automatic extraction](#automatic-extraction).
 
 Memory lives outside the project directory, so it is not shared across projects (unlike `~/.dsh/AGENTS.md`) and is not visible to other agents working in the checkout (unlike a project `AGENTS.md`).
 
@@ -58,10 +58,10 @@ Or let an agent call `plugin_manager`:
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-To pin a Git install to a published version, append its tag to the repository URL, for example `#v0.4.0`.
+To pin a Git install to a published version, append its tag to the repository URL, for example `#v0.5.0`.
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.4.0
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.5.0
 ```
 
 **Option 3 — local directory (development)**
@@ -103,7 +103,7 @@ The injected content is an ordinary sourced `user/message` (`<system-reminder>`-
 
 ## Viewing memories in the Session panel
 
-Open the Session panel from the conversation header. **Project memory** appears below Background jobs by default. Version 0.4.0 shows only automatic notes from `AUTO_MEMORY.md`. Starting with 0.4.1, the panel also shows list items and paragraphs in the project index (normally `MEMORY.md`), including notes the assistant saves directly with the `memory` tool. Click a row to read the full note and see its source.
+Open the Session panel from the conversation header. **Project memory** appears below Background jobs by default. The panel shows automatic notes from `AUTO_MEMORY.md` alongside list items and paragraphs in the project index (normally `MEMORY.md`), including notes the assistant saves directly with the `memory` tool. Click a row to read the full note and see its source.
 
 - The more recently modified file comes first. Automatic notes keep their original order. Index entries lack individual timestamps, so the panel shows entries appended at the end first. Matching topics with identical text appear only once.
 - Use **Up to 5** to choose a combined limit of 1–20 entries. The client remembers your selection. Select the configured default to clear the override. This affects only the display, leaving storage, model calls and the context budget unchanged.
@@ -112,13 +112,28 @@ Open the Session panel from the conversation header. **Project memory** appears 
 
 ## Automatic extraction
 
-The plugin listens for DSH's `turn/end` event. Extraction needs a completed turn with human text and a final answer. It skips subagents, cancelled, failed or truncated turns, mid-turn project changes, and turns with manual writes or deletions through `memory`.
+### Priority and notifications
 
-**Model input** consists of the current turn's human text and visible final answer (up to 4,096 UTF-8 bytes each, retaining both ends), plus existing automatic notes for this project. The request uses the provider and model that produced the final answer. It needs no separate key and has no tools. The plugin excludes raw tool output, reasoning blocks, attachments, system reminders, handwritten files and past conversations. Output is capped at 1,024 tokens. This request adds no message to the conversation.
+**Applicable workspace conventions (such as `AGENTS.md`) > explicit notes (normally `MEMORY.md`) > automatic notes (`AUTO_MEMORY.md`)**. Newer facts win within a source. DSH loads workspace conventions. The plugin leaves those files untouched and respects scoped rules without permanently erasing project-wide explicit notes on their account.
 
-**Saved notes** cover project preferences, corrections, adopted decisions, verified commands and recurring problems with proven fixes. No new facts means no write. A turn can add up to three facts of 384 UTF-8 bytes each. Matching text is deduplicated and corrections reuse a topic key. Only `AUTO_MEMORY.md` is updated. Recent facts come first and older entries are dropped whole to stay within the file budget. Put permanent reference material in `MEMORY.md` or another handwritten file.
+The model compares meaning and scope. The plugin resolves priority and recency. “Install with npm” conflicts with “We switched to pnpm” even under different keys. A frontend using pnpm and a backend using uv can share a topic label.
 
-**Availability** starts with the next turn after saving, subject to the context budget. A follow-up sent immediately can still see the previous snapshot. Timeouts, invalid responses and plugin disposal drop the pending extraction without disrupting the main answer.
+| New note | Conflicting older note | Result | Chat feedback |
+|---|---|---|---|
+| Automatic | Automatic | Replace older facts | Update notice |
+| Automatic | Explicit | Discard the proposal | None |
+| Explicit | Automatic | Remove conflicting automatic notes | Update notice |
+| Explicit | Explicit | Keep the new explicit note and remove superseded ones | Update notice and a reminder at the end of that turn’s completed reply |
+
+Equivalent notes are consolidated quietly. A user can explicitly retire an automatic fact without supplying a replacement. The model must cite the user's wording from this turn. Age alone never expires a fact. In Web chat a status appears above the composer without opening the Session panel or asking for confirmation. The client attaches the reminder to the matching reply even when review finishes late. The live Host session retains up to 50 update records with their type, turn and time. The original answer and conversation history stay unchanged.
+
+### When review runs and what it sends
+
+- A successful ordinary turn triggers one background request to the answering model for extraction and review. The user's text and visible final answer are each limited to 4,096 UTF-8 bytes, keeping both ends. Subagents, cancellations, failures, truncated answers, mid-turn project switches, detected credentials and requests to skip memory suppress extraction.
+- Turns that mutate files with `memory` skip conversation extraction to avoid learning deleted notes again. Creating, inserting, replacing or moving notes into the index can trigger one separate background review per successful write when there are facts to compare. Explicit writes take effect immediately. These reviews omit the conversation and generate no new notes.
+- Comparison uses recognized index items and paragraphs, automatic notes and workspace instructions already loaded by DSH. For in-place edits the model also sees the replaced item. Index front matter, comments, fenced code and suspected credentials are skipped. The request has no tools, attachments, reasoning blocks, raw tool outputs, other topic files or prior conversations. Reviews exceeding 65,536 serialized input bytes are skipped. Output is limited to 2,048 tokens.
+- Each turn can add up to three automatic notes of 384 UTF-8 bytes each. Recent notes come first. The file budget drops whole older notes. Keep one fact per index bullet. The plugin tracks actual edits, including prepends, and detects new external entries observed during its lifetime on subsequent eligible turns. It preserves existing explicit notes when it cannot establish which is newer.
+- The model supplies candidate facts, relationships between IDs and evidence of expiry. The Host validates references and checks both file revisions under the project lock before editing. It holds no lock during generation. Timeouts, invalid responses, intervening edits and disposal discard pending decisions. A turn starting before publication may still see the previous snapshot.
 
 **Review and removal** work through `memory` commands such as `view`, `str_replace` and `delete`, or directly in an editor. Preserve the first-line marker and the `- **topic**: fact` format. A file with a missing marker, invalid entries or an excessive size is left untouched until resolved. Disabling extraction leaves existing notes eligible for loading. To clear automatic notes and stop accumulating new ones, first disable extraction, then delete the project's `AUTO_MEMORY.md`.
 
@@ -199,9 +214,9 @@ install_bundle  target = /path/to/dsh-project-automemory
 3. Review the staged release files, then commit, tag and push.
 
 ```bash
-git commit -m "release: v0.4.1"
-git tag v0.4.1
-git push --atomic origin main v0.4.1
+git commit -m "release: v0.5.0"
+git tag v0.5.0
+git push --atomic origin main v0.5.0
 ```
 
 4. Publish to npm (run `npm login` first):

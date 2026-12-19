@@ -147,9 +147,10 @@ function visibleMemorySource(session) {
  * @param session - the session whose step is being prepared.
  * @param location - verified location shared with the turn's automatic writer.
  * @param signal - the turn's cancellation signal.
+ * @param observeIndex - track newly saved explicit notes without storing their text.
  * @returns the durable reminder message, or `undefined` when it is unchanged.
  */
-async function composeMemoryMessage(config, states, session, location, signal) {
+async function composeMemoryMessage(config, states, session, location, signal, observeIndex) {
   const displayPath = memoryDirectoryDisplay(config.homeDisplay, location.slug);
   const visible = visibleMemorySource(session);
   const sameDirectory = visible?.memoryDirectory === displayPath;
@@ -163,6 +164,7 @@ async function composeMemoryMessage(config, states, session, location, signal) {
   });
   signal?.throwIfAborted();
   if (snapshot === undefined) return undefined;
+  observeIndex?.(location.memoryDir, snapshot.files.find(file => file.name === config.indexFile)?.content);
   const digest = memoryDigest(snapshot.files);
   states.set(session, {
     memoryDir: location.memoryDir,
@@ -199,13 +201,14 @@ async function composeMemoryMessage(config, states, session, location, signal) {
  */
 export function apply(ctx, rowConfig) {
   const config = resolveRuntimeConfig(rowConfig);
-  ctx.effect(() => ctx.tools.register(createMemoryTool({ ctx, config })), 'project-memory.tool');
   const pending = new Map();
-  installMemoryPanel(ctx, config, pending);
+  const notices = new WeakMap();
+  const extraction = config.autoExtract ? installAutoExtraction(ctx, config, pending, notices) : undefined;
+  ctx.effect(() => ctx.tools.register(createMemoryTool({ ctx, config, reviewWrite: extraction?.reviewWrite })), 'project-memory.tool');
+  installMemoryPanel(ctx, config, pending, notices);
   if (config.maxBytes <= 0) return;
   const sessionStates = new WeakMap();
-  const beginExtraction = config.autoExtract ? installAutoExtraction(ctx, config, pending) : undefined;
-  ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal, modelSelection }, next) => {
     const decision = await next();
     try {
       if (decision.kind === 'reject' || signal.aborted) return decision;
@@ -218,9 +221,9 @@ export function apply(ctx, rowConfig) {
       const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
       signal.throwIfAborted();
       const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot });
-      const message = await composeMemoryMessage(config, sessionStates, session, location, signal);
+      const message = await composeMemoryMessage(config, sessionStates, session, location, signal, extraction?.observeIndex);
       signal.throwIfAborted();
-      beginExtraction?.(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir });
+      extraction?.begin(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir }, modelSelection);
       if (message === undefined) return decision;
       return { ...decision, messages: [...decision.messages, message] };
     } catch (error) {
