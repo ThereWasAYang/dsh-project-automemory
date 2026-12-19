@@ -1,6 +1,6 @@
 # dsh-project-automemory
 
-[中文](README.md) · [Changelog](CHANGELOG.md)
+[中文](README.md) · [Changelog](docs/CHANGELOG.md)
 
 Per-project automatic memory for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). After a successful turn, the plugin extracts reusable project knowledge in the background and saves it in the project's private directory under the DSH home. Later conversations load the notes automatically. Use the `memory` tool to inspect and edit them.
 
@@ -201,6 +201,8 @@ npm pack --dry-run         # optional: inspect the npm package contents
 
 CI runs on Windows and Ubuntu. Plugin tests use a simulated DSH host and require no installed DSH runtime.
 
+Keep both READMEs at the repository root and all other public documentation in `docs/`. Store local material such as reviews and design drafts in `loc_docs/`. Keep that directory out of Git and npm packages.
+
 For local development, install the directory instead of the git URL; reinstalling after a code change picks up the new files:
 
 ```text
@@ -209,7 +211,7 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ## Release (maintainers)
 
-1. Bump `version` in `package.json` and update the [English](CHANGELOG.md) and [Chinese](loc_docs/CHANGELOG.zh.md) changelogs.
+1. Bump `version` in `package.json` and update the [English](docs/CHANGELOG.md) and [Chinese](docs/CHANGELOG.zh.md) changelogs.
 2. Run `node --test` and inspect the package with `npm pack --dry-run`.
 3. Review the staged release files, then commit, tag and push.
 

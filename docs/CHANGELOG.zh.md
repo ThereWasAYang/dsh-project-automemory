@@ -1,6 +1,6 @@
 # 更新日志
 
-[English](../CHANGELOG.md) · [使用说明](../README.md)
+[English](CHANGELOG.md) · [使用说明](../README.md)
 
 ## 0.5.0 — 2026-12-20
 

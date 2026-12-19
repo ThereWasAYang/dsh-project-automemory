@@ -21,8 +21,8 @@
     "README.md",
     "README.en.md",
     "LICENSE",
-    "CHANGELOG.md",
-    "loc_docs/CHANGELOG.zh.md"
+    "docs/CHANGELOG.md",
+    "docs/CHANGELOG.zh.md"
   ],
   "icon": "./icon.svg",
   "keywords": [

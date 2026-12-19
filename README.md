@@ -1,6 +1,6 @@
 # dsh-project-automemory
 
-[English](README.en.md) · [更新日志](loc_docs/CHANGELOG.zh.md)
+[English](README.en.md) · [更新日志](docs/CHANGELOG.zh.md)
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**项目级自动记忆**插件。每轮任务完成后，插件会在后台提炼值得保留的项目知识，保存到 DSH 主目录下该项目的私有目录。后续会话自动加载，也可以用 `memory` 工具查看和修改。
 
@@ -210,6 +210,8 @@ npm pack --dry-run         # 可选：检查将发布的 npm 包内容
 
 CI 在 Windows 和 Ubuntu 上运行测试。插件入口测试使用模拟的 DSH 接口，不需要安装宿主。
 
+中英文 README 保留在仓库根目录，其余公开文档放在 `docs/`。评审报告、设计草稿等本地资料放在 `loc_docs/`，不提交到 Git，也不打入 npm 包。
+
 本地开发时用目录方式安装，改完代码后重新执行一次安装即可热更新：
 
 ```text
@@ -218,7 +220,7 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ## 发版（维护者）
 
-1. 更新 `package.json` 的 `version`，同步维护[中文版更新日志](loc_docs/CHANGELOG.zh.md)和[英文版更新日志](CHANGELOG.md)。
+1. 更新 `package.json` 的 `version`，同步维护[中文版更新日志](docs/CHANGELOG.zh.md)和[英文版更新日志](docs/CHANGELOG.md)。
 2. 运行 `node --test` 验证功能，用 `npm pack --dry-run` 检查打包内容。
 3. 确认已暂存本次发布的文件，再提交、打标签并推送。
 
