@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Private project memory for DeepSeek Harness. Automatically extract and reload notes, review them in the Session panel and manage them with the memory tool.",
   "type": "module",
   "main": "./index.js",

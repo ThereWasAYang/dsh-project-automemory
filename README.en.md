@@ -58,7 +58,7 @@ Or let an agent call `plugin_manager`:
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-To pin the Git install to this release, append `#v0.4.0` to the repository URL.
+To pin a Git install to a published version, append its tag to the repository URL, for example `#v0.4.0`.
 
 ```text
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.4.0
@@ -103,11 +103,12 @@ The injected content is an ordinary sourced `user/message` (`<system-reminder>`-
 
 ## Viewing memories in the Session panel
 
-In DSH desktop and web clients with a Session panel, open the panel from the conversation header. **Recent automatic memories** appears below Background jobs by default. It shows the current project's `AUTO_MEMORY.md` entries, newest first. Click a row to read the full note. The list refreshes when extraction finishes.
+Open the Session panel from the conversation header. **Project memory** appears below Background jobs by default. Version 0.4.0 shows only automatic notes from `AUTO_MEMORY.md`. Starting with 0.4.1, the panel also shows list items and paragraphs in the project index (normally `MEMORY.md`), including notes the assistant saves directly with the `memory` tool. Click a row to read the full note and see its source.
 
-- Use **Last 5** to choose 1–20 entries. The client remembers your selection. Select the configured default to clear the override. This affects only the display, leaving storage, model calls and the context budget unchanged.
+- The more recently modified file comes first. Automatic notes keep their original order. Index entries lack individual timestamps, so the panel shows entries appended at the end first. Matching topics with identical text appear only once.
+- Use **Up to 5** to choose a combined limit of 1–20 entries. The client remembers your selection. Select the configured default to clear the override. This affects only the display, leaving storage, model calls and the context budget unchanged.
 - **Open memory folder** opens the project's `memory/` directory on the computer running DSH, creating it if needed. If the file manager is unavailable, use **Copy path**.
-- Only the DSH owner can access this section. Existing notes remain visible when extraction is off. Find handwritten files such as `MEMORY.md` in the folder.
+- Only the DSH owner can access this section. Existing notes remain visible when extraction is off. The panel reads only these two files and respects `maxSourceBytes` for the index. Find other topic files in the folder.
 
 ## Automatic extraction
 
@@ -198,9 +199,9 @@ install_bundle  target = /path/to/dsh-project-automemory
 3. Review the staged release files, then commit, tag and push.
 
 ```bash
-git commit -m "release: v0.4.0"
-git tag v0.4.0
-git push --atomic origin main v0.4.0
+git commit -m "release: v0.4.1"
+git tag v0.4.1
+git push --atomic origin main v0.4.1
 ```
 
 4. Publish to npm (run `npm login` first):

@@ -62,7 +62,7 @@ dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-如需固定到本次发布的版本，可在 Git 地址后加上 `#v0.4.0`。
+如需固定到已发布的版本，可在 Git 地址后加上对应的标签，例如 `#v0.4.0`。
 
 ```text
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.4.0
@@ -108,11 +108,12 @@ $DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
 
 ## 在会话面板查看记忆
 
-在支持会话面板的 DSH 桌面端或 Web 端，打开对话右上角的**会话面板**。**最近提取的记忆**默认排在「后台任务」下方，按从新到旧的顺序显示当前项目 `AUTO_MEMORY.md` 中的条目。点击任意一条可展开全文。后台提取完成后列表会自动刷新。
+打开对话右上角的**会话面板**，**项目记忆**默认排在「后台任务」下方。0.4.0 只显示后台提取的 `AUTO_MEMORY.md` 条目。从 0.4.1 起，面板还会显示项目索引（默认 `MEMORY.md`）中的列表项和段落，包括模型用 `memory` 工具直接保存的记忆。点击条目可展开正文并查看来源。
 
-- 在栏目底部选择**最近 5 条**可调整显示数量（1–20 条）。选择保存在当前客户端，选回配置的默认值即可取消覆盖。显示数量不影响存储容量、模型调用或上下文预算。
+- 两份文件中，最近修改的排在前面。自动记忆按文件原有顺序显示。索引没有逐条时间戳，优先显示文件末尾追加的内容。主题和正文都相同的条目只显示一次。
+- 点击栏目底部的**最多显示 5 条**可设置两种来源合计的显示上限（1–20 条）。选择保存在当前客户端，选回配置的默认值即可取消覆盖。显示数量不影响存储容量、模型调用或上下文预算。
 - 点击**打开记忆目录**，在运行 DSH 的电脑上打开该项目的 `memory/` 文件夹。目录尚不存在时会自动创建。无法调用文件管理器时，可点击**复制路径**。
-- 只有 DSH 所有者能访问此栏目。关闭提取后仍可查看已有条目。手写的 `MEMORY.md` 等文件可在记忆目录里查看。
+- 只有 DSH 所有者能访问此栏目。关闭提取后仍可查看已有条目。面板只读取这两份文件，索引受 `maxSourceBytes` 限制。其他主题文件可在记忆目录里查看。
 
 ## 自动提取
 
@@ -207,9 +208,9 @@ install_bundle  target = /path/to/dsh-project-automemory
 3. 确认已暂存本次发布的文件，再提交、打标签并推送。
 
 ```bash
-git commit -m "release: v0.4.0"
-git tag v0.4.0
-git push --atomic origin main v0.4.0
+git commit -m "release: v0.4.1"
+git tag v0.4.1
+git push --atomic origin main v0.4.1
 ```
 
 4. 发布到 npm（先运行 `npm login`）：

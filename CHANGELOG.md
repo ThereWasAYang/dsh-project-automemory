@@ -2,6 +2,11 @@
 
 [中文更新日志](loc_docs/CHANGELOG.zh.md)
 
+## 0.4.1 — Unreleased
+
+- Fix an empty Session panel after the `memory` tool saves a note to `MEMORY.md`. Project memory now shows both index and automatic notes, with the source visible when expanded.
+- Label the count selector “Up to 5” to clarify that it sets the combined display limit.
+
 ## 0.4.0 — 2026-12-19
 
 - Show recent automatically extracted notes for the current project in the Session panel. Expand any row to read the full note. The list refreshes when extraction finishes.

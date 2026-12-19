@@ -32,9 +32,9 @@ test('the browser entry contributes a localized section after background jobs an
 	assert.equal(options.name, 'conversation.session.panel.section');
 	assert.equal(options.id, 'project-memory');
 	assert.ok(options.order > 300);
-	assert.equal(options.label(), '最近提取的记忆');
+	assert.equal(options.label(), '项目记忆');
 	language = 'en';
-	assert.equal(options.label(), 'Recent automatic memories');
+	assert.equal(options.label(), 'Project memory');
 	assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.zh).sort());
 	const key = (sessionId, cwd) => Section({
 		sessionId, useSession: select => select({ running: false }),

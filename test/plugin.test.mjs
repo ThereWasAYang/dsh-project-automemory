@@ -513,14 +513,41 @@ test('a profile without Web services keeps extraction and the memory tool', asyn
 	assert.match(await host.execute({ command: 'view', path: 'AUTO_MEMORY.md' }), /SQLite/u);
 });
 
-test('panel reads only recent automatic entries, honors both count settings and follows project changes', async context => {
+test('panel shows explicit memory tool writes, including separate bullets under the same heading, without extraction', async context => {
+	const host = await simulate(context);
+	await host.turn({ text: '记住这两条项目约定' });
+	assert.deepEqual((await (await host.panel()).json()).items, []);
+	const path = 'MEMORY.md';
+	const file_text = '# 项目记忆\r\n\r\n## 协作约定\r\n\r\n- 提交前运行测试。\r\n- 变更需要评审。\r\n';
+	const args = { command: 'create', path, file_text };
+	host.emit('tool/call', { name: 'memory', arguments: JSON.stringify(args) });
+	await host.execute(args);
+	await host.complete('已保存到项目记忆。');
+	assert.equal(host.requests.length, 0);
+	const entries = [
+		{ key: '协作约定', text: '变更需要评审。', file: path },
+		{ key: '协作约定', text: '提交前运行测试。', file: path },
+	];
+	assert.deepEqual((await (await host.panel()).json()).items, entries);
+	assert.deepEqual((await (await host.panel({ count: 1 })).json()).items, entries.slice(0, 1));
+	const dir = await host.memoryDir();
+	assert.deepEqual(await readdir(dir), [path]);
+	assert.equal(await readFile(join(dir, path), 'utf8'), file_text);
+	await host.execute({ command: 'delete', path });
+	assert.deepEqual((await (await host.panel()).json()).items, []);
+});
+
+test('panel combines saved and automatic entries, honors both count settings and follows project changes', async context => {
 	const host = await simulate(context, { recentMemoryCount: 2 });
 	const empty = await host.panel();
 	assert.equal(empty.status, 200);
 	assert.match(empty.headers.get('cache-control'), /no-store/u);
 	assert.deepEqual(await empty.json(), { items: [], defaultCount: 2, pending: false });
 	assert.deepEqual(await readdir(host.dshHome), ['first'], 'viewing the panel is read-only');
-	await host.execute({ command: 'create', path: 'MEMORY.md', file_text: 'handwritten' });
+	await host.execute({ command: 'create', path: 'MEMORY.md', file_text: '## Project\nhandwritten' });
+	const first = await host.memoryDir();
+	const stamp = new Date('2026-01-01T00:00:00Z');
+	await utimes(join(first, 'MEMORY.md'), stamp, stamp);
 	const entries = [{ key: 'db', text: 'SQLite' }, { key: '构建', text: '使用 pnpm' }, { key: '测试', text: 'node --test' }];
 	host.respond(() => JSON.stringify({ memories: entries }));
 	await host.turn();
@@ -528,16 +555,81 @@ test('panel reads only recent automatic entries, honors both count settings and 
 	const read = async params => (await (await host.panel(params)).json()).items;
 	assert.deepEqual(await read(), entries.slice(0, 2));
 	assert.deepEqual(await read({ count: 1 }), entries.slice(0, 1));
-	assert.deepEqual(await read({ count: 20 }), entries);
+	const saved = { key: 'Project', text: 'handwritten', file: 'MEMORY.md' };
+	assert.deepEqual(await read({ count: 20 }), [...entries, saved]);
 	assert.equal(host.requests.length, 1);
-	const first = await host.memoryDir();
 	await host.select('other');
 	assert.deepEqual(await read({ path: first, cwd: first }), []);
 	await host.select('first');
 	host.newSession();
 	assert.deepEqual(await read({ count: 3 }), entries);
+	await utimes(join(first, 'AUTO_MEMORY.md'), stamp, stamp);
+	await host.execute({ command: 'insert', path: 'MEMORY.md', insert_line: 2, insert_text: '- newest' });
+	assert.deepEqual(await read(), [{ ...saved, text: 'newest' }, saved]);
+	assert.deepEqual(await read({ count: 3 }), [{ ...saved, text: 'newest' }, saved, entries[0]]);
 	await host.dispose();
 	assert.equal(host.route, undefined);
+});
+
+test('the panel reads the configured index as plain text and skips metadata, secrets, fences and unrelated files', async context => {
+	const host = await simulate(context, { indexFile: 'START.md', autoExtract: false });
+	const file = 'START.md';
+	const file_text = [
+		'\uFEFF---', 'title: hidden metadata', '---', '# Project', '<!-- private', 'comment -->',
+		'## Build', '', 'Run the full', 'test suite.', '', '1. **Package manager**: pnpm', '2. **Tests**：pnpm test',
+		'- password: hidden', '- **token**: private-value', '~~~json', '- not a note', '~~~', '## Empty heading',
+	].join('\r\n');
+	for (const path of ['MEMORY.md', 'topics/notes.md', 'other.md', file]) {
+		await host.execute({ command: 'create', path, file_text: path === file ? file_text : '- unrelated' });
+	}
+	assert.deepEqual((await (await host.panel()).json()).items, [
+		{ key: 'Tests', text: 'pnpm test', file },
+		{ key: 'Package manager', text: 'pnpm', file },
+		{ key: 'Build', text: 'Run the full test suite.', file },
+	]);
+	assert.equal(host.requests.length, 0);
+});
+
+test('the most recent copy of a note wins across files, without hiding other topics with the same value', async context => {
+	const host = await simulate(context);
+	const file = 'MEMORY.md';
+	await host.execute({ command: 'create', path: file, file_text: '- **lint**: enabled\n- **tests**: enabled\n- **lint**: enabled' });
+	await host.execute({ command: 'create', path: 'AUTO_MEMORY.md', file_text: '<!-- dsh-project-automemory:v1 -->\n- **lint**: enabled\n- **runner**: pnpm\n' });
+	const old = new Date('2025-01-01T00:00:00Z');
+	await utimes(join(await host.memoryDir(), 'AUTO_MEMORY.md'), old, old);
+	assert.deepEqual((await (await host.panel({ count: 3 })).json()).items, [
+		{ key: 'lint', text: 'enabled', file },
+		{ key: 'tests', text: 'enabled', file },
+		{ key: 'runner', text: 'pnpm' },
+	]);
+});
+
+test('one unreadable source cannot hide the other or bypass normal file checks', async context => {
+	const host = await simulate(context, { maxSourceBytes: 100 });
+	const dir = await host.memoryDir();
+	const path = 'MEMORY.md';
+	const saved = { key: 'Runtime', text: 'Node.js', file: path };
+	await host.execute({ command: 'create', path, file_text: '# Runtime\n- Node.js' });
+	await writeFile(join(dir, 'AUTO_MEMORY.md'), 'unmanaged and private');
+	assert.deepEqual(await (await host.panel()).json(), {
+		items: [saved], partial: true, pending: false, defaultCount: 5,
+	});
+	await writeFile(join(dir, 'AUTO_MEMORY.md'), '<!-- dsh-project-automemory:v1 -->\n- **runner**: pnpm\n');
+	const verifyAutomaticOnly = async () => {
+		assert.deepEqual(await (await host.panel()).json(), {
+			items: [{ key: 'runner', text: 'pnpm' }], partial: true, pending: false, defaultCount: 5,
+		});
+	};
+	await writeFile(join(dir, path), 'sensitive'.repeat(20));
+	await verifyAutomaticOnly();
+	await writeFile(join(dir, path), Buffer.from([0xff]));
+	await verifyAutomaticOnly();
+	await host.execute({ command: 'delete', path });
+	await symlink(host.dshHome, join(dir, path), process.platform === 'win32' ? 'junction' : 'dir');
+	await verifyAutomaticOnly();
+	const alias = await simulate(context, { indexFile: 'AUTO_MEMORY.md' });
+	await alias.execute({ command: 'create', path: 'AUTO_MEMORY.md', file_text: '- this is not a managed file' });
+	assert.equal((await alias.panel()).status, 503);
 });
 
 test('panel reports pending extraction through publication and displays a corrected topic first', async context => {
