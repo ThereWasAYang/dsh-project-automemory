@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -29,6 +29,16 @@ import {
 	escapeSystemReminder,
 	renderMemoryContext,
 } from '../lib/render.js';
+
+/** A directory junction also exercises the link checks on Windows without Developer Mode. */
+async function makeTestLink(file, destination) {
+	try {
+		await symlink(file, destination);
+	} catch (error) {
+		if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+		await symlink(dirname(file), destination, 'junction');
+	}
+}
 
 /**
  * Create a temp directory that is removed after the test.
@@ -138,11 +148,12 @@ test('findProjectRoot treats ENOTDIR as absence but rethrows other fs errors', a
 	// root/file.txt/child is ENOTDIR, which means "marker absent"; the walk
 	// continues and eventually falls back to the starting directory.
 	assert.equal(await findProjectRoot(start, ['file.txt/child']), start);
-	// A too-long marker name surfaces ENAMETOOLONG instead of being swallowed.
-	await assert.rejects(
-		() => findProjectRoot(start, ['x'.repeat(300)]),
-		(error) => error.code === 'ENAMETOOLONG',
-	);
+	// Windows may report an overlong component as absent. Invalid paths must
+	// propagate an error on both platforms.
+	await assert.rejects(() => findProjectRoot(start, ['bad\0marker']), { code: 'ERR_INVALID_ARG_VALUE' });
+	if (process.platform !== 'win32') {
+		await assert.rejects(() => findProjectRoot(start, ['x'.repeat(300)]), { code: 'ENAMETOOLONG' });
+	}
 });
 
 test('findProjectRoot validates its arguments', async () => {
@@ -187,8 +198,8 @@ test('resolveProjectLocation creates the identity file and is stable', async (co
 
 test('resolveProjectLocation disambiguates slug collisions with a stable hash suffix', async (context) => {
 	const dshHome = await makeTempDir(context);
-	const firstPath = '/tmp/a-b/c';
-	const secondPath = '/tmp/a/b/c';
+	const firstPath = resolve('/tmp/a-b/c');
+	const secondPath = resolve('/tmp/a/b/c');
 	assert.equal(encodeProjectSlug(firstPath), encodeProjectSlug(secondPath));
 
 	const first = await resolveProjectLocation({ dshHome, projectRoot: firstPath });
@@ -205,7 +216,7 @@ test('resolveProjectLocation disambiguates slug collisions with a stable hash su
 
 test('resolveProjectLocation falls back to the full hash when the short suffix collides', async (context) => {
 	const dshHome = await makeTempDir(context);
-	const projectRoot = '/tmp/a/b/c';
+	const projectRoot = resolve('/tmp/a/b/c');
 	const baseSlug = encodeProjectSlug(projectRoot);
 	const shortSlug = `${baseSlug}-${sha1Hex(projectRoot).slice(0, 8)}`;
 	const projectsDir = join(dshHome, 'projects');
@@ -291,7 +302,7 @@ test('loadMemorySnapshot ignores directories and symlinks', async (context) => {
 	await writeFile(join(memoryDir, 'MEMORY.md'), 'index');
 	await writeFile(join(memoryDir, 'real.md'), 'real');
 	await writeFile(join(outside, 'target.md'), 'outside target');
-	await symlink(join(outside, 'target.md'), join(memoryDir, 'link.md'));
+	await makeTestLink(join(outside, 'target.md'), join(memoryDir, 'link.md'));
 	await mkdir(join(memoryDir, 'directory.md'));
 
 	const snapshot = await store.loadMemorySnapshot({ memoryDir });
@@ -307,13 +318,7 @@ test('loadMemorySnapshot fingerprint is stable and tracks content and name chang
 	const second = await store.loadMemorySnapshot({ memoryDir });
 	assert.equal(second.fingerprint, first.fingerprint);
 
-	const metadata = [];
-	for (const name of ['MEMORY.md', 'topic.md']) {
-		const stats = await stat(join(memoryDir, name));
-		metadata.push([name, stats.size, stats.mtimeMs]);
-	}
-	metadata.sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
-	assert.equal(first.fingerprint, sha1Hex(JSON.stringify(['MEMORY.md', metadata])));
+	assert.deepEqual(second.files, first.files);
 
 	await writeFile(join(memoryDir, 'topic.md'), 'topic changed');
 	const afterWrite = await store.loadMemorySnapshot({ memoryDir });
@@ -548,7 +553,7 @@ test('store operations refuse to follow symbolic links out of the memory directo
 	const outside = await makeTempDir(context);
 	const secret = join(outside, 'secret.md');
 	await writeFile(secret, 'secret');
-	await symlink(secret, join(memoryDir, 'escape.md'));
+	await makeTestLink(secret, join(memoryDir, 'escape.md'));
 
 	await assertMemoryError(() => store.readMemoryEntry(memoryDir, 'escape.md'), /symbolic link; refusing to read/u);
 	await assertMemoryError(
@@ -574,7 +579,7 @@ const DISPLAY_PATH = '~/.dsh/projects/-Users-someone-project/memory';
 test('renderMemoryContext renders the empty-state notice', () => {
 	const rendered = renderMemoryContext({ files: [], displayPath: DISPLAY_PATH, maxBytes: 4096 });
 	assert.ok(rendered.text.startsWith(`${SYSTEM_REMINDER_OPEN}\nProject memory directory: ${DISPLAY_PATH}\n\n`));
-	assert.ok(rendered.text.includes('has no project memory yet'));
+	assert.ok(rendered.text.includes('No project memory was loaded'));
 	assert.ok(rendered.text.includes('MEMORY.md as a short index'));
 	assert.ok(rendered.text.endsWith(`\n${SYSTEM_REMINDER_CLOSE}`));
 	assert.deepEqual(rendered.includedFiles, []);

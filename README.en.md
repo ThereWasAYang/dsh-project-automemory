@@ -60,16 +60,18 @@ Or run the CLI `dsh plugin ... remove` followed by `add <git URL>` again.
 ## Memory directory
 
 ```
-$DSH_HOME/projects/<project-slug>/memory/      # default: ~/.dsh/projects/...
-├── .project.json                              # identity: absolute project path + createdAt
-├── MEMORY.md                                  # index, loaded first
-└── topics/…                                   # detail files, read/written through the memory tool
+$DSH_HOME/projects/<project-slug>/     # default ~/.dsh/projects/...
+├── .project.json                     # absolute project path and creation time
+└── memory/
+    ├── MEMORY.md                     # index, loaded first
+    └── topics/…                      # details for on-demand access
 ```
 
-- **Project**: the first ancestor of the session working directory that contains `.git` (configurable through `projectRootMarkers`); otherwise the working directory itself.
-- **Slug**: every character outside `[A-Za-z0-9_-]` of the absolute project path becomes `-`, e.g. `/Users/yang/Work/demo` → `-Users-yang-Work-demo`. When two projects encode to the same slug, the later one gets an 8-hex SHA-1 suffix and `.project.json` records the real path, so distinct projects never share memory.
-- **Automatic loading**: every top-level `*.md` file in the directory is loaded at the first step of every turn. `indexFile` (default `MEMORY.md`) loads first; the rest sort by name. The complete rendering is bounded by `maxBytes`: whole files are dropped from the end before the index file is truncated.
-- **Refresh**: each turn compares the directory fingerprint and the digest of the last injected snapshot. A changed, removed, or compaction-dropped memory snapshot is replaced on the next turn with a complete, explicitly marked replacement; unchanged memory costs no extra tokens.
+- The **project root** is the nearest ancestor of the working directory containing a marker from `projectRootMarkers` (default `.git`). If none exists the working directory is the root. Windows uses the actual on-disk path spelling so case variations resolve consistently.
+- The **directory name** comes from the absolute project path with characters outside `[A-Za-z0-9_-]` replaced by `-`. On collision the plugin tries an eight-character path digest suffix, then the full digest.
+- The **identity file** `.project.json` identifies the owner. A damaged identity or a nonempty directory without an identity is left untouched. The plugin looks for another verified or free directory and fails if none is available. To recover previous notes, back up both directories, verify the project path and merge the Markdown files manually.
+- **Automatic loading** includes only top-level `*.md` files within `maxSourceBytes`. The configured `indexFile` (default `MEMORY.md`) comes first, followed by the remaining files in name order. To fit `maxBytes`, the plugin drops trailing files before truncating the first one. Setting `maxBytes` to zero disables loading and leaves the tool available.
+- **Refresh** checks the project, visible snapshot and file metadata each turn. A project change, content change or missing snapshot after compaction triggers a new reminder. Removing the last eligible file explicitly clears the previous snapshot. Switching projects retains the conversation history. Use separate conversations to keep their contexts independent.
 
 The injected content is an ordinary sourced `user/message` (`<system-reminder>`-framed, `source.kind = "project-memory"`), so it replays, compacts, and resumes exactly like other session history.
 
@@ -86,7 +88,9 @@ All paths are relative to the project memory directory.
 | `delete` | `path` | delete a file |
 | `rename` | `old_path`, `new_path` | rename or move a file |
 
-The tool description tells the model that memory is project-private, loaded automatically, indexed by `MEMORY.md`, and must not hold secrets.
+Plugin writers in the same project share a lock across local processes. Edits are staged in a temporary file and atomically replace the original. External editors do not take the lock, so avoid simultaneous manual edits to the same file. Memory paths must be free of symbolic links and Windows junctions.
+
+The complete `view` response is limited to 65,536 UTF-8 bytes. Truncation respects character boundaries and includes a notice. Read nested files by their relative paths.
 
 ## Configuration
 
@@ -123,9 +127,11 @@ Move project-specific content out of `~/.dsh/AGENTS.md` into the matching projec
 
 ```bash
 # Node.js 24+
-node --test                # 38 unit tests
+node --test                # unit, concurrency and simulated plugin tests
 npm pack --dry-run         # optional: inspect packed contents (Git distribution, no npm release)
 ```
+
+CI runs on Windows and Ubuntu. Plugin tests use a simulated DSH host and require no installed DSH runtime.
 
 For local development, install the directory instead of the git URL; reinstalling after a code change picks up the new files:
 

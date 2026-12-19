@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Serialize plugin writes across local processes and publish edits atomically.
+- Verify directory ownership at every fallback, reject linked parent directories and reuse the on-disk project path spelling on Windows.
+- Refresh memory when the active project changes, a file is rewritten with its timestamp preserved or the last eligible file is deleted.
+- Limit complete tool views to 65,536 UTF-8 bytes and align tool hints with the configured index and loading rules.
+- Run unit, concurrency and simulated host tests on Ubuntu and Windows.
+
 ## 0.2.0 — 2026-12-17
 
 Verified compatibility with DSH 0.3.0-rc.3.

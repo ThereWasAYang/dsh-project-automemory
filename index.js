@@ -87,39 +87,23 @@ function resolveRuntimeConfig(rowConfig) {
 }
 
 /**
- * Read the content digest of the newest project-memory message still visible on
+ * Read the source of the newest project-memory message still visible on
  * the session surface. The source records the digest of the memory *content*
  * (not of the rendered text), so re-rendering the same memory in different
  * wording still counts as the same snapshot.
  * @param session - owning session.
- * @returns the durable content digest, or `undefined` when no snapshot is visible.
+ * @returns the visible source, or `undefined` when no snapshot is visible.
  */
-function visibleMemoryDigest(session) {
+function visibleMemorySource(session) {
   const nodes = session.surface?.nodes;
   if (nodes === undefined || nodes.length === 0) return undefined;
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const event = session.eventAt(nodes[index]);
     if (event?.type !== 'user/message') continue;
     const source = event.data.source;
-    if (source?.kind === SOURCE_KIND) return typeof source.digest === 'string' ? source.digest : undefined;
+    if (source?.kind === SOURCE_KIND) return source;
   }
   return undefined;
-}
-
-/**
- * Per-session loader cache: the last visible snapshot digest plus a fingerprint
- * of the last observed memory directory state.
- * @param states - session-keyed weak cache.
- * @param session - owning session.
- * @returns the mutable state record for that session.
- */
-function sessionStateFor(states, session) {
-  let state = states.get(session);
-  if (state === undefined) {
-    state = { digest: undefined, fingerprint: undefined };
-    states.set(session, state);
-  }
-  return state;
 }
 
 /**
@@ -127,36 +111,45 @@ function sessionStateFor(states, session) {
  * the next request, if the conversation is missing a current snapshot.
  * @param ctx - plugin context.
  * @param config - normalized runtime configuration.
- * @param state - per-session loader cache.
+ * @param states - per-session cache of the last verified snapshot.
  * @param agent - the agent whose step is being prepared.
  * @param signal - the turn's cancellation signal.
  * @returns the durable reminder message, or `undefined` when it is unchanged.
  */
-async function composeMemoryMessage(ctx, config, state, agent, signal) {
+async function composeMemoryMessage(ctx, config, states, agent, signal) {
   const cwd = ctx.workingDirectory.get(agent.session);
   const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
   signal?.throwIfAborted();
   const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot });
   const displayPath = memoryDirectoryDisplay(config.homeDisplay, location.slug);
+  const visible = visibleMemorySource(agent.session);
+  const sameDirectory = visible?.memoryDirectory === displayPath;
+  const cached = states.get(agent.session);
+  const canReuse = sameDirectory && cached?.memoryDir === location.memoryDir && cached.digest === visible.digest;
   const snapshot = await loadMemorySnapshot({
     memoryDir: location.memoryDir,
     indexFile: config.indexFile,
     maxSourceBytes: config.maxSourceBytes,
+    previousFingerprint: canReuse ? cached.fingerprint : undefined,
   });
   signal?.throwIfAborted();
-  if (state.fingerprint === snapshot.fingerprint && state.digest !== undefined) return undefined;
+  if (snapshot === undefined) return undefined;
   const digest = memoryDigest(snapshot.files);
-  state.fingerprint = snapshot.fingerprint;
-  if (digest === state.digest) return undefined;
+  states.set(agent.session, {
+    memoryDir: location.memoryDir,
+    digest,
+    fingerprint: snapshot.cacheable ? snapshot.fingerprint : undefined,
+  });
+  if (sameDirectory && digest === visible.digest) return undefined;
   const rendered = renderMemoryContext({
     files: snapshot.files,
     displayPath,
     indexFile: config.indexFile,
     maxBytes: config.maxBytes,
-    changed: state.digest !== undefined,
+    changed: visible !== undefined,
+    switched: visible !== undefined && !sameDirectory,
   });
   if (rendered.text.length === 0) return undefined;
-  state.digest = digest;
   return createUserMessage({
     content: [{ type: 'text', text: rendered.text }],
     source: {
@@ -187,13 +180,7 @@ export function apply(ctx, rowConfig) {
       // user message must keep its "nothing to do" decision (the loop closes
       // such a turn when the entering step is empty).
       if (step !== 1 || messages.length === 0) return decision;
-      const state = sessionStateFor(sessionStates, agent.session);
-      const visible = visibleMemoryDigest(agent.session);
-      if (visible !== state.digest) {
-        state.digest = visible;
-        state.fingerprint = undefined;
-      }
-      const message = await composeMemoryMessage(ctx, config, state, agent, signal);
+      const message = await composeMemoryMessage(ctx, config, sessionStates, agent, signal);
       if (message === undefined || signal.aborted) return decision;
       return { ...decision, messages: [...decision.messages, message] };
     } catch (error) {
