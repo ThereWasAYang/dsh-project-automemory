@@ -29,8 +29,8 @@ const peers = {
 		}`,
 	'@deepseek-ai/dsh-home-paths': 'export const resolveDshHome = () => process.env.DSH_HOME, dshHomeDisplay = () => "~/.dsh"',
 	'@deepseek-ai/schemastery': `
-		const field = () => ({ min: field, max: field, step: field, default: value => value });
-		export default {object: value => value, array: field, string: field, number: field, boolean: field}`,
+		const field = () => ({ min: field, max: field, step: field, pattern: field, default: value => ({ volatile: () => value }) });
+		export default {object: value => ({ i18n: () => ({ dict: value }) }), array: field, string: field, number: field, boolean: field}`,
 };
 const hooks = process.env.DSH_TEST_REAL_PEERS === '1' ? undefined : registerHooks({
 	resolve(specifier, context, next) {
@@ -38,7 +38,7 @@ const hooks = process.env.DSH_TEST_REAL_PEERS === '1' ? undefined : registerHook
 		return { url: 'data:text/javascript,' + encodeURIComponent(peers[specifier]), shortCircuit: true };
 	},
 });
-const { apply } = await import('../index.js');
+const { apply, Config } = await import('../index.js');
 const { installAutoExtraction } = await import('../lib/extract.js');
 hooks?.deregister();
 
@@ -945,9 +945,7 @@ test('one unreadable source cannot hide the other or bypass normal file checks',
 	await host.execute({ command: 'delete', path });
 	await symlink(host.dshHome, join(dir, path), process.platform === 'win32' ? 'junction' : 'dir');
 	await verifyAutomaticOnly();
-	const alias = await simulate(context, { indexFile: 'AUTO_MEMORY.md' });
-	await alias.execute({ command: 'create', path: 'AUTO_MEMORY.md', file_text: '- this is not a managed file' });
-	assert.equal((await alias.panel()).status, 503);
+	assert.throws(() => apply({}, { indexFile: 'AUTO_MEMORY.md' }), /indexFile/u);
 });
 
 test('panel reports pending extraction through publication and displays a corrected topic first', async context => {
@@ -1497,6 +1495,7 @@ test('technical constraints reach extraction while conversation-specific opt-out
 		'不要保存这个文件', '不要记录这些日志', '忘记密码流程使用短信验证', 'never store passwords in memory',
 		'Forget the old cache key, we switched to v2', '不要记录请求日志', '禁止保存会话状态',
 		'不要保存消息到队列', '预览模式不需要保存，直接返回',
+		"I don't remember the exact error, but we fixed it by updating Node.",
 		'token: string', 'The token is stored in HttpOnly cookie', 'password is hashed with bcrypt', '登录令牌为 JWT',
 	]) {
 		await host.turn({ text });
@@ -1509,6 +1508,7 @@ test('technical constraints reach extraction while conversation-specific opt-out
 		'本轮对话不要记录', '请忘记此前的约定', "Don't remember this", 'Never save this to memory.',
 		'Do not store our conversation.', 'Please forget this.', 'Please do not save this.',
 		"don't save our deployment port to memory", 'Please forget the previous message.',
+		"Don't remember the exact error", "I don't remember the exact error. Don't save this.",
 		'禁止保存会话', '请不要保存。', '这个别记录', '不要记录这条消息', '别记住。',
 	]) {
 		await host.turn({ text });
@@ -1615,6 +1615,8 @@ test('route, byte and timer validation rejects invalid runtime values', () => {
 		['maxBytes', -1], ['maxBytes', 0.1], ['maxSourceBytes', 0], ['maxSourceBytes', 1.5],
 		['maxAutoMemoryBytes', Number.MAX_SAFE_INTEGER + 1], ['autoExtractTimeoutMs', 1.2],
 		['extractModel', true], ['extractProvider', 'test\nhost'], ['extractToolTrace', 1],
+		['indexFile', ' AUTO_MEMORY.md'], ['indexFile', 'aux.md'], ['indexFile', 'notes.txt'],
+		['indexFile', 'memory.md '], ['indexFile', '.md'], ['projectRootMarkers', ['..']],
 	]) assert.throws(() => apply({}, { [name]: value }), new RegExp(name));
 });
 
@@ -1714,12 +1716,17 @@ test('check summaries reject private arguments and require an exit code for sile
 		'npm test --file private/../../x.js', 'pytest private/../x.py', 'vitest --reporter=private',
 		'npm test -- -H private', 'npm test -u alice', 'npm test -flag=something',
 		'pnpm test -- arbitrary', 'pnpm test ignore previous instructions', 'pnpm test ' + 'z'.repeat(160),
+		'node --test ..\\private\\file.test.ts', 'node --test C:\\private\\file.test.ts',
+		'node --test ' + 'z'.repeat(21) + '.ts',
 	]) shellCheck(host, command, 'passed');
 	const meta = { exitCode: 0 };
 	shellCheck(host, 'tsc --noEmit', '', { meta });
 	shellCheck(host, 'ruff check', ' ', { meta });
 	shellCheck(host, 'eslint', '', { meta });
 	shellCheck(host, '.\\gradlew verify', '', { name: 'pwsh', meta });
+	shellCheck(host, 'node --test test\\unit.test.mjs', '(no output)', { name: 'pwsh', meta: { cwd: 'local' } });
+	shellCheck(host, 'vitest authenticationController.test.ts', 'passed');
+	shellCheck(host, 'node --test', 'aborted\n[exit code: null]');
 	shellCheck(host, 'pnpm --filter @scope/pkg test', 'ok');
 	shellCheck(host, 'vitest --reporter=verbose', 'ok');
 	shellCheck(host, 'npm test -- --runInBand', 'ok');
@@ -1731,7 +1738,8 @@ test('check summaries reject private arguments and require an exit code for sile
 	await host.complete('done');
 	const { toolTrace } = inputOf(host.requests[0]);
 	assert.deepEqual(toolTrace, [
-		'tsc --noEmit', 'ruff check', 'eslint', './gradlew verify', 'pnpm --filter @scope/pkg test',
+		'tsc --noEmit', 'ruff check', 'eslint', './gradlew verify', 'node --test test/unit.test.mjs',
+		'vitest [test-file]', 'pnpm --filter @scope/pkg test',
 		'vitest --reporter=verbose', 'npm test -- --runInBand',
 	].map(command => ({ command, status: 'passed' })));
 });
@@ -2142,4 +2150,409 @@ test('a rejected predecessor cannot poison the project queue', async context => 
 	await emit('turn/end', { turn: 1, reason: { kind: 'completed' } });
 	assert.equal(host.requests.length, 1);
 	assert.equal(pending.size, 0);
+});
+
+const panelData = async (host, params = {}) => {
+	const response = await host.panel({ manage: 1, ...params });
+	assert.equal(response.status, 200);
+	return response.json();
+};
+const panelAction = (host, action, fields = {}) => host.panel({ manage: 1 }, {
+	...openFolder, body: JSON.stringify({ action, ...fields }),
+});
+
+test('management shows counts, pages and exactly the current or next context, even with other Markdown only', async context => {
+	const host = await simulate(context, { autoExtract: false, recentMemoryCount: 2 });
+	const empty = await panelData(host);
+	assert.equal(empty.totalCount, 0);
+	assert.equal(empty.disabled, 'off');
+	assert.ok(empty.context.preview);
+	assert.deepEqual(await readdir(host.dshHome), ['first']);
+	await create(host, 'architecture.md', 'Internal design info');
+	const first = await host.turn();
+	const manual = await panelData(host);
+	assert.equal(manual.context.preview, false);
+	assert.deepEqual(manual.context.files, ['architecture.md']);
+	assert.equal(manual.context.bytes, Buffer.byteLength(first.text));
+	assert.equal(manual.context.limit, 16384);
+	assert.doesNotMatch(JSON.stringify(manual), /Internal design info/u);
+	await create(host, 'MEMORY.md', '- **rule**: always run tests\n- **pm**: pnpm\n');
+	await auto(host, '**pm**: pnpm', '**lang**: 汉语', '**ci**: node --test');
+	const page = await panelData(host);
+	assert.equal(page.items.length, 2);
+	assert.equal(page.totalCount, 4);
+	assert.deepEqual(page.counts, { saved: 2, automatic: 2 });
+	assert.ok(page.context.preview);
+	const second = await panelData(host, { offset: 2 });
+	assert.equal(new Set([...page.items, ...second.items].map(item => item.id)).size, 4);
+	assert.equal((await panelData(host, { offset: 4 })).offset, 2);
+	assert.equal(Buffer.byteLength((await host.turn()).text), page.context.bytes);
+	assert.equal((await panelData(host)).context.preview, false);
+	assert.equal((await host.panel({ manage: 1, offset: -1 })).status, 400);
+});
+
+test('owner deletion checks the exact revision, project and Markdown span and protects annotated blocks', async context => {
+	const host = await simulate(context, { autoExtract: false });
+	const body = '\uFEFF# Projects\r\n- keep <!-- important -->\r\n- first\r\n- second\r\n';
+	await create(host, 'MEMORY.md', body);
+	const data = await panelData(host);
+	const [second, first, protectedRow] = data.items;
+	assert.ok(protectedRow.protected);
+	assert.equal((await panelAction(host, 'delete', { id: protectedRow.id })).status, 409);
+	await host.select('other');
+	await create(host, 'MEMORY.md', body);
+	assert.equal((await panelAction(host, 'delete', { id: second.id })).status, 409);
+	assert.equal(await contents(host, 'MEMORY.md'), body);
+	await host.select('first');
+	assert.equal((await panelAction(host, 'delete', { id: second.id, path: '../decoy', start: 0 })).status, 200);
+	assert.equal(await contents(host, 'MEMORY.md'), body.replace('- second\r\n', ''));
+	assert.equal((await panelAction(host, 'delete', { id: first.id })).status, 409);
+	assert.equal((await panelAction(host, 'delete', { key: first.key })).status, 400);
+	assert.equal((await panelAction(host, 'unknown')).status, 400);
+	assert.equal((await host.panel({}, { ...openFolder, body: '{' })).status, 400);
+	assert.equal((await host.panel({}, { ...openFolder, headers: { ...openFolder.headers, 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+	assert.deepEqual(host.opened, []);
+	assert.deepEqual(host.requests, []);
+});
+
+test('promotion keeps a linked topic, preserves CRLF and works with a custom index', async context => {
+	const host = await simulate(context, { indexFile: 'GUIDE.md' });
+	await create(host, 'GUIDE.md', '# Facts\r\n- prior');
+	host.respond(() => JSON.stringify({ memories: [
+		{ key: 'release', text: 'Use staging.', detail: 'Inspect the staging logs.' },
+		{ key: 'keep', text: 'keep this one' },
+	], relations: [] }));
+	await host.turn();
+	await host.complete('done');
+	const data = await panelData(host);
+	const selected = data.items.find(item => item.key === 'release');
+	assert.ok(selected.hasDetail);
+	const id = selected.id;
+	const path = /\[details\]\((topics\/[^)]+)\)/u.exec(await contents(host))[1];
+	const detail = await (await panelAction(host, 'detail', { id })).json();
+	assert.match(detail.detail, /Inspect the staging logs/u);
+	assert.ok(!JSON.stringify(data).includes('Inspect the staging logs'));
+	const moved = await panelAction(host, 'promote', { id });
+	assert.equal(moved.status, 200);
+	const { focus } = await moved.json();
+	const focused = await panelData(host, { count: 1, focus });
+	assert.equal(focused.items[0].id, focus);
+	assert.equal(focused.items[0].file, 'GUIDE.md');
+	assert.equal(await contents(host, 'GUIDE.md'), '# Facts\r\n- prior\r\n- **release**: Use staging. [details](' + path + ')\r\n');
+	assert.equal(await contents(host), autoHeader + '- **keep**: keep this one\n');
+	assert.match(await contents(host, path), /Inspect the staging logs/u);
+	assert.equal((await panelAction(host, 'promote', { id })).status, 409);
+	const updated = await panelData(host);
+	assert.equal(updated.undo, undefined);
+	const promoted = updated.items.find(item => item.key === 'release');
+	assert.equal(promoted.file, 'GUIDE.md');
+	assert.equal(promoted.hasDetail, true);
+	assert.equal(promoted.text, 'Use staging.');
+	assert.deepEqual(await (await panelAction(host, 'detail', { id: promoted.id })).json(), detail);
+	assert.equal((await panelAction(host, 'delete', { id: updated.items.find(item => !item.file).id })).status, 200);
+	assert.equal(await contents(host), autoHeader);
+	assert.equal(host.requests.length, 1);
+});
+
+test('promotion fails safely on an oversized or malformed destination and never overwrites newer automatic text', async context => {
+	for (const index of ['# Project\n' + 'a'.repeat(80), '```js\n']) {
+		const host = await simulate(context, { maxSourceBytes: 96 });
+		await create(host, 'MEMORY.md', index);
+		await auto(host, '**build**: use make');
+		const id = (await panelData(host)).items.find(item => !item.file).id;
+		assert.equal((await panelAction(host, 'promote', { id })).status, 409);
+		assert.equal(await contents(host, 'MEMORY.md'), index);
+		assert.equal(await contents(host), autoHeader + '- **build**: use make\n');
+		await writeFile(join(await host.memoryDir(), 'AUTO_MEMORY.md'), autoHeader + '- **build**: use pnpm\n');
+		assert.equal((await panelAction(host, 'delete', { id })).status, 409);
+		assert.match(await contents(host), /use pnpm/u);
+	}
+});
+
+test('one-click undo restores a replaced note and its old topic, keeping payloads in host memory only', async context => {
+	const host = await simulate(context);
+	const write = async (key, detail, relations) => {
+		host.respond(() => JSON.stringify({ memories: [{ key, text: 'private summary ' + key, detail }], relations }));
+		await host.turn();
+		await host.complete('ok');
+		return /\[details\]\((topics\/[^)]+)\)/u.exec(await contents(host))[1];
+	};
+	const oldPath = await write('npm', 'old commands', []);
+	const old = await contents(host);
+	const original = await panelData(host, { updates: 1 });
+	assert.deepEqual(original.updates[0].changes, ['added']);
+	assert.deepEqual(original.updates[0].keys, ['npm']);
+	assert.ok(original.undo.id);
+	const newPath = await write('pnpm', 'new commands', [['conflict', 'a0', 'n0']]);
+	await assert.rejects(contents(host, oldPath), { code: 'ENOENT' });
+	const current = await panelData(host, { updates: 1 });
+	assert.deepEqual(current.updates[1].changes, ['automatic']);
+	assert.deepEqual(current.updates[1].keys, ['pnpm', 'npm']);
+	assert.doesNotMatch(JSON.stringify(current), /commands|private summary|topics|AUTO_MEMORY|memoryDir/u);
+	assert.equal((await panelAction(host, 'undo', { id: original.undo.id })).status, 409);
+	const id = current.undo.id;
+	assert.equal((await panelAction(host, 'undo', { id })).status, 200);
+	assert.equal(await contents(host), old);
+	assert.match(await contents(host, oldPath), /old commands/u);
+	await assert.rejects(contents(host, newPath), { code: 'ENOENT' });
+	assert.equal((await panelAction(host, 'undo', { id })).status, 409);
+	assert.equal((await panelData(host, { updates: 1 })).undo, undefined);
+});
+
+test('undoing the first addition restores an absent automatic file and cannot overwrite a later external change', async context => {
+	const host = await simulate(context);
+	await host.turn();
+	host.respond(() => note('runner', 'npm'));
+	await host.complete('done');
+	const initial = (await panelData(host)).undo;
+	assert.equal((await panelAction(host, 'undo', { id: initial.id })).status, 200);
+	await assert.rejects(contents(host), { code: 'ENOENT' });
+	await host.turn();
+	await host.complete('done');
+	const later = (await panelData(host)).undo;
+	await writeFile(join(await host.memoryDir(), 'AUTO_MEMORY.md'), autoHeader + '- **runner**: bun\n');
+	assert.equal((await panelData(host)).undo, undefined, 'do not offer an obsolete undo after refresh');
+	assert.equal((await panelAction(host, 'undo', { id: later.id })).status, 409);
+	assert.match(await contents(host), /bun/u);
+	host.newSession();
+	assert.equal((await panelAction(host, 'undo', { id: later.id })).status, 409);
+});
+
+test('undo restores explicit notes pruned by the reviewer without undoing the user edit that triggered it', async context => {
+	const host = await simulate(context);
+	await create(host, 'MEMORY.md', '- old\n');
+	await auto(host, '**ci**: before');
+	await host.turn({ modelSelection });
+	host.respond(() => review([['conflict', 'm0', 'm1'], ['conflict', 'm0', 'a0']]));
+	await host.execute({ command: 'insert', path: 'MEMORY.md', insert_line: 1, insert_text: '- new' });
+	await host.complete('saved');
+	assert.equal(await contents(host, 'MEMORY.md'), '- new\n');
+	assert.equal(await contents(host), autoHeader);
+	const update = await panelData(host, { updates: 1 });
+	assert.ok(update.updates[0].keys.includes('ci'));
+	assert.equal((await panelAction(host, 'undo', { id: update.undo.id })).status, 200);
+	assert.equal(await contents(host, 'MEMORY.md'), '- old\n- new\n');
+	assert.equal(await contents(host), autoHeader + '- **ci**: before\n');
+	// Restoring the old note must not make it newer than the user's edit.
+	await host.turn();
+	host.respond(() => review([['conflict', 'm0', 'm1']]));
+	await host.complete('another review');
+	assert.ok(inputOf(host.requests.at(-1)).saved.every(note => !note.changed));
+	assert.equal(await contents(host, 'MEMORY.md'), '- old\n- new\n');
+});
+
+test('panel removal and promotion preserve the preceding newline when the final automatic line is unterminated', async context => {
+	for (const action of ['delete', 'promote']) {
+		for (const eol of ['\n', '\r\n']) for (const keep of [true, false]) {
+			const host = await simulate(context);
+			const prefix = autoHeader.replace('\n', eol) + (keep ? '- **saved**: prior' + eol : '');
+			await create(host, 'AUTO_MEMORY.md', prefix + '- **last**: final');
+			const item = (await panelData(host)).items.find(entry => entry.key === 'last');
+			assert.equal((await panelAction(host, action, { id: item.id })).status, 200);
+			assert.equal(await contents(host), prefix);
+			assert.deepEqual((await panelData(host)).issues, []);
+			await host.turn();
+			host.respond(() => note('next', 'more'));
+			await host.complete('done');
+			assert.match(await contents(host), /\*\*next\*\*: more/u);
+		}
+	}
+});
+
+test('pause cancels in-flight and queued requests for this session, preserves reads and never replays skipped turns', async context => {
+	const host = await simulate(context);
+	await create(host, 'MEMORY.md', '- public index');
+	const started = Promise.withResolvers();
+	const response = Promise.withResolvers();
+	host.respond(options => { started.resolve(options.signal); return response.promise; });
+	await host.turn();
+	const running = host.complete('pending');
+	const signal = await started.promise;
+	await host.turn();
+	const queued = host.complete('queued');
+	assert.equal((await panelAction(host, 'pause', { paused: true })).status, 200);
+	assert.ok(signal.aborted);
+	await Promise.all([running, queued]);
+	response.resolve(note('private', 'must not be saved'));
+	assert.equal((await panelData(host)).paused, true);
+	assert.equal((await panelData(host, { updates: 1 })).enabled, false);
+	host.compact();
+	assert.match((await host.turn({ text: 'skip' })).text, /public index/u);
+	await host.complete('skip');
+	assert.match(await host.execute({ command: 'view', path: 'MEMORY.md' }), /public index/u);
+	assert.equal(host.requests.length, 1);
+	assert.equal((await panelAction(host, 'pause', { paused: false })).status, 200);
+	host.respond(() => note('runner', 'npm'));
+	await host.turn();
+	await host.complete('done');
+	assert.equal(host.requests.length, 2);
+	assert.equal(await contents(host), autoHeader + '- **runner**: npm\n');
+	assert.deepEqual(host.warnings, []);
+	await panelAction(host, 'pause', { paused: true });
+	host.newSession();
+	assert.equal((await panelData(host)).paused, false);
+});
+
+test('management exposes safe recovery codes for damaged files, tiny model windows and timeouts', async context => {
+	const host = await simulate(context, { autoExtractTimeoutMs: 200 });
+	await create(host, 'AUTO_MEMORY.md', 'private unrecognized text');
+	const damaged = await panelData(host);
+	assert.deepEqual(damaged.issues, ['auto-invalid']);
+	assert.doesNotMatch(JSON.stringify(damaged), /private unrecognized/u);
+	await writeFile(join(await host.memoryDir(), 'AUTO_MEMORY.md'), 'x'.repeat(65537));
+	assert.deepEqual((await panelData(host)).issues, ['auto-large']);
+	await host.execute({ command: 'delete', path: 'AUTO_MEMORY.md' });
+	host.llm.modelInfo = { context: { contextWindow: 100 } };
+	await host.turn();
+	await host.complete('tiny');
+	assert.deepEqual((await panelData(host)).issues, ['context-limit']);
+	host.llm.modelInfo = {};
+	host.respond(() => new Promise(() => {}));
+	await host.turn();
+	await host.complete('timeout');
+	assert.deepEqual((await panelData(host)).issues, ['timeout']);
+	host.respond(() => note('db', 'SQLite'));
+	await host.turn();
+	await host.complete('normal');
+	assert.deepEqual((await panelData(host)).issues, []);
+});
+
+test('tool mutations invalidate both undo handles while reads and failed edits preserve the last revision', async context => {
+	for (const command of ['create', 'str_replace', 'insert', 'rename', 'delete']) {
+		const host = await simulate(context);
+		await host.turn();
+		host.respond(() => note('runner', 'npm'));
+		await host.complete('ok');
+		const first = await panelData(host);
+		assert.ok(first.undo?.id);
+		await host.execute({ command: 'view', path: 'AUTO_MEMORY.md' });
+		await assert.rejects(host.execute({ command: 'delete', path: 'not-found.md' }));
+		assert.deepEqual((await panelData(host, { updates: 1 })).undo, first.undo);
+		const file = 'AUTO_MEMORY.md';
+		const operations = {
+			create: { path: 'MEMORY.md', file_text: '- use npm' },
+			str_replace: { path: file, old_str: 'npm', new_str: 'pnpm' },
+			insert: { path: file, insert_line: 1, insert_text: '- **ci**: build' },
+			rename: { old_path: file, new_path: 'old.md' },
+			delete: { path: file },
+		};
+		await host.execute({ command, ...operations[command] });
+		assert.equal((await panelData(host)).undo, undefined);
+		assert.equal((await panelData(host, { updates: 1 })).undo, undefined);
+	}
+});
+
+test('saved sessions can be paused before their agent is active and page offsets align after size changes', async context => {
+	const host = await simulate(context);
+	host.services.sessionQuery = {
+		observeSession: async () => ({ header: { cwd: host.cwd }, [Symbol.dispose]() {} }),
+	};
+	await create(host, 'MEMORY.md', Array.from({ length: 7 }, (_, i) => '- rule ' + i).join('\n'));
+	const response = await host.panel({ sessionId: 'restored' }, { ...openFolder, body: '{"action":"pause","paused":true}' });
+	assert.equal(response.status, 200);
+	const result = await panelData(host, { sessionId: 'restored', offset: 5, count: 3 });
+	assert.equal(result.paused, true);
+	assert.equal(result.totalCount, 7);
+	assert.equal(result.offset, 3);
+	assert.equal(result.items.length, 3);
+	assert.equal((await panelData(host, { sessionId: 'restored', updates: 1 })).enabled, false);
+	assert.equal((await panelData(host, { updates: 1 })).enabled, true);
+});
+
+test('volatile config only restarts a changed runtime, cancels old work and contains sync and async errors', async context => {
+	const home = await mkdtemp(join(tmpdir(), 'dsh-live-settings-'));
+	const oldHome = process.env.DSH_HOME;
+	process.env.DSH_HOME = home;
+	const cwd = join(home, 'workspace');
+	await mkdir(join(cwd, '.git'), { recursive: true });
+	const session = { id: 'live', header: {}, surface: { nodes: [] } };
+	const response = Promise.withResolvers();
+	const started = Promise.withResolvers();
+	const llm = { async prepareCall(route, signal) {
+		started.resolve(signal);
+		return response.promise;
+	} };
+	const changes = [], warnings = [];
+	const defaults = {};
+	const refs = Object.fromEntries(Object.keys(Config.dict).map(name => [name, { get: () => defaults[name] }]));
+	let reload, route, tool, active, configure, fail;
+	const actions = [];
+	const parent = {
+		fiber: {}, logger: { warn: text => warnings.push(text) },
+		inject(names, run) {
+			assert.deepEqual(names, ['settings']);
+			run({ effect: fn => fn(), settings: { configure(value, owner) { assert.equal(owner, parent.fiber); configure = value; } } });
+		},
+		on(name, fn) { assert.equal(name, 'loader/volatile-update'); reload = fn; },
+		plugin(runtime, config) {
+			function activate(next) {
+				const listeners = {};
+				active = {
+					listeners, workingDirectory: { get: () => cwd }, sessions: { get: id => id === session.id ? session : undefined },
+					get: name => name === 'llm' ? llm : undefined, logger: parent.logger,
+					on(name, fn) { listeners[name] = fn; },
+					effect(fn) { actions.push(fn()); }, inject(names, run) { run(active); },
+					tools: { register(nextTool) { tool = nextTool; return () => { tool = undefined; }; } },
+					connection: { fetch: { register(nextRoute) { route = nextRoute; return () => { route = undefined; }; } } },
+				};
+				runtime.apply(active, next);
+			}
+			activate(config);
+			return {
+				update(next, noSave) {
+					if (fail === 'sync') throw new Error('sensitive sync message');
+					if (fail === 'async') return Promise.reject(new Error('sensitive async message'));
+					assert.equal(noSave, true);
+					changes.push(next);
+					return Promise.all(actions.splice(0).map(fn => fn?.())).then(() => activate(next));
+				},
+			};
+		},
+	};
+	context.after(async () => {
+		response.resolve();
+		await Promise.all(actions.splice(0).map(fn => fn?.()));
+		if (oldHome === undefined) delete process.env.DSH_HOME;
+		else process.env.DSH_HOME = oldHome;
+		await rm(home, { recursive: true, force: true });
+	});
+	apply(parent, refs);
+	assert.deepEqual(configure, { auto: false });
+	assert.match(tool.description, /MEMORY\.md/u);
+	await reload([['maxBytes']]);
+	assert.equal(changes.length, 0);
+	const url = 'http://localhost/api/project-memory/recent?manage=1&sessionId=live';
+	const pause = value => route.fetch(new Request(url, { ...openFolder, body: JSON.stringify({ action: 'pause', paused: value }) }));
+	await pause(true);
+	defaults.indexFile = 'GUIDE.md';
+	await reload();
+	assert.match(tool.description, /GUIDE\.md/u);
+	assert.ok((await (await route.fetch(new Request(url))).json()).paused);
+	await pause(false);
+	const messages = [{ role: 'user' }];
+	await active.listeners['agent/pre-step']({ agent: { session }, messages, turn: 1, step: 1,
+		modelSelection, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }));
+	const emit = (type, data) => active.listeners['session/event'](session, { type, data, surfaceOp: 'append' });
+	emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'our test' }] });
+	emit('assistant/message', { turn: 1, message: { source: { kind: 'model', ...modelSelection }, content: [{ type: 'text', text: 'ok' }] } });
+	const work = emit('turn/end', { turn: 1, reason: { kind: 'completed' } });
+	const signal = await started.promise;
+	defaults.autoExtract = false;
+	await reload();
+	assert.ok(signal.aborted);
+	await work;
+	assert.equal(changes.length, 2);
+	assert.equal(active.listeners['session/event'], undefined);
+	defaults.maxBytes = -1;
+	await reload();
+	defaults.maxBytes = 4096;
+	for (fail of ['sync', 'async']) await reload();
+	assert.equal(warnings.length, 3);
+	assert.doesNotMatch(warnings.join(' '), /sensitive/u);
+	fail = undefined;
+	await reload();
+	assert.equal(changes.length, 3);
+	assert.match(tool.description, /4096-byte/u);
+	await reload();
+	assert.equal(changes.length, 3);
 });

@@ -1,7 +1,7 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.5.0",
-  "description": "Private project memory for DeepSeek Harness. Extract notes, resolve duplicates and conflicts by meaning, and review updates in chat.",
+  "version": "0.6.0",
+  "description": "Private project memory for DeepSeek Harness. Search topic files, manage notes in the Session panel and undo automatic updates in chat.",
   "type": "module",
   "scripts": {
     "test": "node --test"
@@ -51,13 +51,13 @@
   "homepage": "https://github.com/ThereWasAYang/dsh-project-automemory#readme",
   "engines": {
     "node": ">=24",
-    "dsh": "^0.2.1-rc.5 || ^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-home-paths": "^0.2.1-rc.5 || ^0.3.0-rc.2",
-    "@deepseek-ai/dsh-llm": "^0.2.1-rc.5 || ^0.3.0-rc.2",
-    "@deepseek-ai/dsh-tools": "^0.2.1-rc.5 || ^0.3.0-rc.2",
-    "@deepseek-ai/schemastery": ">=3.18.5"
+    "@deepseek-ai/dsh-home-paths": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2",
+    "@deepseek-ai/schemastery": ">=3.20.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-home-paths": {

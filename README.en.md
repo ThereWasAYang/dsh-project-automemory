@@ -16,7 +16,7 @@ The design follows Claude Code's auto-memory approach: project-private, automati
 
 ## Install
 
-Requires DSH `^0.2.1-rc.5 || ^0.3.0-rc.2` (`engines.dsh` is declared; incompatible DSH versions refuse to activate this bundle).
+Requires Node.js 24 or later and DSH `^0.3.0-rc.2`. Starting with 0.6.0, the plugin uses the DSH Plugins page and live settings interfaces. If you use DSH 0.2.x, upgrade the host first.
 
 **Option 1 — npm install (recommended)**
 
@@ -58,10 +58,10 @@ Or let an agent call `plugin_manager`:
 install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-To pin a Git install to a published version, append its tag to the repository URL, for example `#v0.5.0`.
+To pin a Git install to a published version, append its tag to the repository URL, for example `#v0.6.0`.
 
 ```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.5.0
+install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.6.0
 ```
 
 **Option 3 — local directory (development)**
@@ -111,14 +111,21 @@ The injected content is an ordinary sourced `user/message` (`<system-reminder>`-
 - **On-demand reading** uses `{"command":"view","path":"topics/release.md"}` for the full procedure or `{"command":"search","path":"topics","query":"release"}` to find it. The reminder lists eligible paths and refreshes when files are added, moved or removed. The plugin scans up to 512 directory entries recursively, skipping hidden names, links and names that look sensitive. The catalog uses up to 2 KiB and at most one eighth of `maxBytes`. Background review receives automatic summaries with a flag for available details. It does not read the topic bodies.
 - **Updates and cleanup** preserve details when a fact is reaffirmed. A replacement is written before the summary link changes. When summaries are replaced, retired or evicted, the plugin tries to remove their old generated versions. It preserves edited files, moved files and versions still referenced in the explicit index.
 
-## Viewing memories in the Session panel
+## Managing notes in the Session panel
 
-Open the Session panel from the conversation header. **Project memory** appears below Background jobs by default. The panel shows automatic notes from `AUTO_MEMORY.md` alongside list items and paragraphs in the project index (normally `MEMORY.md`), including notes the assistant saves directly with the `memory` tool. Click a row to read the full note and see its source.
+Open **Session panel → Project memory** from the conversation header. Only the authenticated DSH owner can access these controls. The panel shows explicit index notes (normally `MEMORY.md`) and automatic notes (`AUTO_MEMORY.md`).
 
-- The more recently modified file comes first. Automatic notes keep their original order. Index entries lack individual timestamps, so the panel shows entries appended at the end first. Matching topics with identical text appear only once, with the explicit index as the source when both files contain the same note.
-- Use **Up to 5** to choose a combined limit of 1–20 entries. The client remembers your selection. Select the configured default to clear the override. This affects only the display, leaving storage, model calls and the context budget unchanged.
-- **Open memory folder** opens the project's `memory/` directory on the computer running DSH, creating it if needed. If the file manager is unavailable, use **Copy path**.
-- Only the DSH owner can access this section. Existing notes remain visible when extraction is off. The panel reads only these two files and respects `maxSourceBytes` for the index. Find other topic files in the folder.
+- **Auto-extract in this session** pauses pending and active reviews for this session only. It cannot recall data already sent to a provider. Saved notes still load and explicit writes still work. Resuming starts with the next turn and never replays skipped turns. Pause state lasts for the current Host process.
+- **Current context** measures the visible reminder in bytes. **Next turn estimate** appears before loading or when files or configuration change. Expand **Context files** to see other top-level files, truncation, omissions and the separate automatic storage limit. Refresh after external edits. The panel offers recovery guidance for invalid files, input limits, timeouts and failed reviews.
+- **Note counts** use distinct key and text pairs, with explicit copies taking priority. The most recently modified file comes first. Automatic notes keep their order. Index entries appear last-to-first. Choose 1–20 notes per page and use the page controls to see more. Selecting the configured default clears the local override.
+- **Expand a note** to copy the text, read linked details or confirm deletion. Edit protected blocks such as annotated or nested lists in the original file. **Move to index** writes an automatic note to the explicit index with its detail link, then removes the automatic entry. Stale edits are refused. Refresh and check the current version.
+- **Open memory folder** opens the project's `memory/` directory on the Host, creating it if needed. Use **Copy path** if the file manager is unavailable.
+
+### Update notices and undo
+
+Expand the notice above the composer to see the topics added, replaced or retired. You can dismiss it manually. The browser records the timestamp when it first displays an update, preventing repeats after a reload or session switch in the same tab. **Undo last automatic update** is also available in the panel after the notice disappears.
+
+Undo checks the project and file revisions before restoring changes made by the latest background review, including any generated details it retired. It preserves the explicit edit that triggered a review. Manual deletion and promotion are outside its scope. The original session can undo the latest update for that project while the Host retains its in-memory record. Configuration changes, restarts, subsequent writes and cache limits can invalidate it. Recovery data is limited to 4 MiB per update and 16 MiB across at most 32 projects.
 
 ## Automatic extraction
 
@@ -137,7 +144,7 @@ The model compares meaning and scope. The plugin resolves priority and recency. 
 
 **Equivalent notes follow the same priority rules and are consolidated quietly.** Explicit notes take precedence even over newer automatic notes. Within the same source, the new topic and wording win. Repeating an identical automatic note that already leads the file does not rewrite it. Deduplication alone triggers no conflict notice.
 
-A user can explicitly retire an automatic fact without supplying a replacement. The model must cite the user's wording from this turn. Age alone never expires a fact. In Web chat a status appears above the composer without opening the Session panel or asking for confirmation. The client attaches the reminder to the matching reply even when review finishes late. The live Host session retains up to 50 update records with their type, turn and time. The original answer and conversation history stay unchanged.
+A user can explicitly retire an automatic fact without supplying a replacement. The model must cite the user's wording from this turn. Age alone never expires a fact. The client attaches a reminder to the matching reply even when review finishes late. The live Host session retains up to 50 updates with their type, topic keys, turn and time. The original answer and conversation history stay unchanged.
 
 ### When review runs and what it sends
 
@@ -176,7 +183,9 @@ Both `view` and `search` return up to 65,536 UTF-8 bytes. Truncation respects ch
 
 ## Configuration
 
-There is currently no dedicated UI switch for tool summaries. To enable them, set `config.extractToolTrace` to `true` on the `project-memory` row in the profile's `cordis.patch.yml`. Leave `extractProvider` and `extractModel` blank to follow each session's own provider and model. The full defaults are shown below.
+Open **Plugins → Installed → dsh-project-automemory → Project memory → Configure** to edit all 11 fields. Check whether sharing filtered commands is appropriate before enabling **Verification summaries**. Leave both provider and model IDs blank to follow each session.
+
+**Save changes** persists your edits through DSH and reloads the runtime, cancelling active background reviews. **Reset to inherited values** stages the removal of local overrides for the next save. The form reports read-only deployments and concurrent edits. You can also configure the profile's `cordis.patch.yml` directly.
 
 ```yaml
 - id: project-memory
@@ -241,9 +250,9 @@ install_bundle  target = /path/to/dsh-project-automemory
 3. Review the staged release files, then commit, tag and push.
 
 ```bash
-git commit -m "release: v0.5.0"
-git tag v0.5.0
-git push --atomic origin main v0.5.0
+git commit -m "release: v0.6.0"
+git tag v0.6.0
+git push --atomic origin main v0.6.0
 ```
 
 4. Publish to npm (run `npm login` first):

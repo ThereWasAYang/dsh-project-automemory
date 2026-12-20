@@ -2,6 +2,16 @@
 
 [中文更新日志](CHANGELOG.zh.md)
 
+## 0.6.0 — 2026-12-20
+
+**Upgrade requirements**　Use Node.js 24 or later and DSH `^0.3.0-rc.2`. If you use DSH 0.2.x, upgrade the host before updating the plugin.
+
+- Manage explicit and automatic notes in the Session panel. Inspect counts and context use, preview topic details, pause extraction per session, copy, promote or delete individual notes.
+- Inspect affected topics in chat and undo the latest automatic update when the files still match.
+- Configure all 11 settings through the Plugins page. Extraction uses the current session model by default. Tool verification summaries are opt-in.
+- Raise automatic storage to 64 KiB by default. Keep the 16 KiB context budget, save reusable details under `topics/` and search Markdown recursively.
+- Improve duplicate handling, file recovery, privacy filters and Windows project identification.
+
 ## 0.5.0 — 2026-12-20
 
 - Review explicit and automatic notes together by meaning. Workspace conventions take precedence, followed by explicit notes and then automatic notes. Newer information wins within a source.

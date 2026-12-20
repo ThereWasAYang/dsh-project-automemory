@@ -1,6 +1,19 @@
 {
   "meta": {
     "title": "Project Memory",
-    "description": "Automatically saves and loads private project notes, resolves duplicates and conflicts by meaning, and shows updates in chat. Review notes in the Session panel."
+    "description": "Manage private project notes in the Session panel. Inspect changes in chat and undo the latest automatic update."
+  },
+  "config": {
+    "autoExtract": "Extract and review notes with additional model calls that may incur charges. Existing notes remain readable when disabled.",
+    "extractToolTrace": "Share up to 2 KiB of filtered build, test and lint summaries with the reviewer. Summaries may include commands and relative paths.",
+    "extractProvider": "Provider ID for extraction and review. Leave blank to use the session provider. Set the model too when switching providers.",
+    "extractModel": "Model ID for extraction and review. Leave blank to use the session model. Check that this service may receive project data.",
+    "autoExtractTimeoutMs": "Timeout in milliseconds, from 1 to 2,147,483,647. Reasoning models get twice the time up to this ceiling.",
+    "maxBytes": "Context budget per reminder in UTF-8 bytes, minimum 0. Zero disables both loading and extraction.",
+    "maxSourceBytes": "Read limit per top-level file in bytes, minimum 1. Larger files are skipped.",
+    "maxAutoMemoryBytes": "Automatic file limit in bytes, minimum 1. The smaller file limit applies. Extraction stops if one minimal note cannot fit.",
+    "recentMemoryCount": "Default number of notes per page in the Session panel, from 1 to 20. Each client can override it.",
+    "indexFile": "Top-level Markdown filename for explicit notes. This index loads first.",
+    "projectRootMarkers": "At least one file or directory name to look for when finding the project root. Changing it may switch which memory directory is used."
   }
 }

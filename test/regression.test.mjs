@@ -7,8 +7,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { MAX_UNDO_BYTES, createActivity } from '../lib/activity.js';
 import { AUTO_FILE, HEADER, bullet, readAutoMemory } from '../lib/auto-memory.js';
 import { publishText, withDirectoryLock } from '../lib/filesystem.js';
+import { writeChanges } from '../lib/memory-write.js';
 import { encodeProjectSlug, matchesMemoryFile, resolveProjectLocation, sha1Hex } from '../lib/paths.js';
 import { searchMemory } from '../lib/search.js';
 import * as store from '../lib/store.js';
@@ -21,6 +23,33 @@ async function temp(context) {
 }
 
 const dirLink = (source, path) => symlink(source, path, process.platform === 'win32' ? 'junction' : 'dir');
+
+test('undo history belongs to the originating session and respects per-project and total cache limits', () => {
+	const notices = new WeakMap();
+	const activity = createActivity(notices, new Set());
+	const projects = Array.from({ length: 40 }, (_, i) => ({ projectRoot: 'repo' + i, session: { id: 'session' + i } }));
+	function write(task, bytes) {
+		activity.begin(task.session, task);
+		activity.record(task, { changes: ['added'], keys: ['build'], journal: { id: 'edit', bytes } });
+	}
+	const available = ({ session, projectRoot }) => Boolean(activity.latest(session, projectRoot));
+	for (const task of projects) write(task, 100);
+	assert.deepEqual(projects.filter(available), projects.slice(-32));
+	for (const task of projects.slice(0, 5)) write(task, MAX_UNDO_BYTES);
+	assert.deepEqual(projects.filter(available), projects.slice(1, 5));
+	const last = projects[4];
+	const other = { session: { id: 'other' }, projectRoot: last.projectRoot };
+	activity.begin(other.session, other);
+	assert.equal(available(other), false);
+	write(other, MAX_UNDO_BYTES + 1);
+	assert.equal(available(last), false, 'a non-undoable edit still invalidates its predecessor');
+	assert.equal(available(other), false);
+	assert.equal(notices.get(other.session).updates.length, 1, 'updates are independent of the cache cap');
+	write(last, 10);
+	activity.begin(last.session, { projectRoot: 'different' });
+	activity.begin(last.session, last);
+	assert.equal(available(last), false, 'changing projects starts a new scope');
+});
 
 async function withFilesystemMocks(context, replacements, run) {
 	const mocks = Object.entries(replacements).map(([key, fn]) => context.mock.method(fs, key, fn));
@@ -71,6 +100,80 @@ test('a bounded topic listing checks links outside the first 512 entries without
 		controller.abort();
 		await assert.rejects(store.loadMemorySnapshot({ memoryDir, signal: controller.signal }), { name: 'AbortError' });
 	});
+});
+
+test('a failed two-file write restores the index unless another writer already replaced it', async context => {
+	const dir = await temp(context);
+	const index = join(dir, 'MEMORY.md');
+	const auto = join(dir, AUTO_FILE);
+	const { rename } = fs;
+	await writeFile(auto, 'original');
+	for (const external of [false, true]) {
+		await writeFile(index, 'prior');
+		await withFilesystemMocks(context, {
+			async rename(from, to) {
+				if (to !== auto) return rename(from, to);
+				if (external) await writeFile(index, 'manual edit');
+				throw Object.assign(new Error('write failed'), { code: 'EIO' });
+			},
+		}, async () => {
+			const changes = [
+				{ path: index, before: 'prior', after: 'with promoted fact' },
+				{ path: auto, before: 'original', after: 'removed' },
+			];
+			await assert.rejects(writeChanges(changes, new AbortController().signal), /write failed/u);
+		});
+		assert.equal(await readFile(index, 'utf8'), external ? 'manual edit' : 'prior');
+		assert.equal(await readFile(auto, 'utf8'), 'original');
+	}
+	assert.deepEqual((await readdir(dir)).sort(), [AUTO_FILE, 'MEMORY.md']);
+});
+
+test('a disappeared panel target reports a conflict and a failed rollback cannot skip earlier files', async context => {
+	const dir = await temp(context);
+	const signal = new AbortController().signal;
+	const path = join(dir, AUTO_FILE);
+	await assert.rejects(writeChanges([{ path, before: 'existing', after: 'new' }], signal), { status: 409, message: 'stale' });
+	const first = join(dir, 'one.md'), second = join(dir, 'two.md');
+	const { rename } = fs;
+	await Promise.all([first, second, path].map(file => writeFile(file, 'initial')));
+	const primary = Object.assign(new Error('storage full'), { code: 'ENOSPC' });
+	await withFilesystemMocks(context, {
+		async rename(from, to) {
+			if (to !== path) return rename(from, to);
+			await writeFile(second, 'external edit');
+			throw primary;
+		},
+	}, async () => {
+		const changes = [first, second, path].map(file => ({ path: file, before: 'initial', after: 'new' }));
+		await assert.rejects(writeChanges(changes, signal), error => error === primary);
+	});
+	assert.equal(await readFile(first, 'utf8'), 'initial');
+	assert.equal(await readFile(second, 'utf8'), 'external edit');
+});
+
+test('Windows undo retries transient unlink errors and rechecks content before each removal', { skip: process.platform !== 'win32' }, async context => {
+	const dir = await temp(context);
+	const path = join(dir, AUTO_FILE);
+	const { unlink } = fs;
+	for (const edited of [false, true]) {
+		await writeFile(path, 'initial');
+		let attempts = 0;
+		await withFilesystemMocks(context, {
+			async unlink(target) {
+				if (target !== path || ++attempts > 1) return unlink(target);
+				if (edited) await writeFile(path, 'changed while busy');
+				throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+			},
+		}, async () => {
+			const operation = writeChanges([{ path, before: 'initial', after: undefined }], new AbortController().signal);
+			if (edited) await assert.rejects(operation, { status: 409 });
+			else await operation;
+		});
+		if (edited) assert.equal(await readFile(path, 'utf8'), 'changed while busy');
+		else await assert.rejects(stat(path), { code: 'ENOENT' });
+		assert.equal(attempts, edited ? 1 : 2);
+	}
 });
 
 test('topic publication rolls back stale or failed updates and never overwrites a user file', async context => {

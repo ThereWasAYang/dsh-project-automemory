@@ -17,15 +17,17 @@
  *
  * @module dsh-project-automemory
  */
+import { isDeepStrictEqual } from 'node:util';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { dshHomeDisplay, resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import z from '@deepseek-ai/schemastery';
+import zh from './locale/zh.json' with { type: 'json' };
+import en from './locale/en.json' with { type: 'json' };
 import { createMemoryTool } from './lib/tool.js';
-import { findProjectRoot, memoryDirectoryDisplay, memoryPathParts, resolveProjectLocation } from './lib/paths.js';
-import { renderMemoryContext } from './lib/render.js';
-import { loadMemorySnapshot, memoryDigest } from './lib/store.js';
+import { findProjectRoot, memoryPathParts, resolveProjectLocation } from './lib/paths.js';
+import { projectReminder } from './lib/context.js';
 import { installAutoExtraction } from './lib/extract.js';
-import { CAPACITY_THRESHOLD, MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
+import { MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
 import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -43,25 +45,26 @@ const DEFAULT_MAX_SOURCE_BYTES = 262144;
 const DEFAULT_PROJECT_ROOT_MARKERS = ['.git'];
 const DEFAULT_INDEX_FILE = 'MEMORY.md';
 
-const byteBudget = (min, value) => z.number().min(min).max(Number.MAX_SAFE_INTEGER).step(1).default(value);
+const byteBudget = (min, value) => z.number().min(min).max(Number.MAX_SAFE_INTEGER).step(1).default(value).volatile();
+const filename = String.raw`(?!\s)(?!(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$))(?!.*[.\s]$)[^/\\<>:"|?*\p{Cc}]+`;
+const markerName = new RegExp('^' + filename + '$', 'iu');
+const indexName = new RegExp(String.raw`^(?!AUTO_MEMORY\.md$)(?!\.dsh-automemory-tmp-)${filename}\.md$`, 'iu');
+const routeId = /^[^\p{Cc}]*$/u;
 
 /** Schemastery validation for the row's configuration. */
 export const Config = z.object({
   maxBytes: byteBudget(0, DEFAULT_MAX_BYTES),
   maxSourceBytes: byteBudget(1, DEFAULT_MAX_SOURCE_BYTES),
-  projectRootMarkers: z.array(z.string()).default(DEFAULT_PROJECT_ROOT_MARKERS),
-  indexFile: z.string().default(DEFAULT_INDEX_FILE),
-  autoExtract: z.boolean().default(true),
-  extractProvider: z.string().default(''),
-  extractModel: z.string().default(''),
-  extractToolTrace: z.boolean().default(false),
-  autoExtractTimeoutMs: z.number().min(1).max(MAX_TIMEOUT_MS).step(1).default(DEFAULT_EXTRACT_TIMEOUT_MS),
+  projectRootMarkers: z.array(z.string().pattern(markerName)).min(1).default(DEFAULT_PROJECT_ROOT_MARKERS).volatile(),
+  indexFile: z.string().pattern(indexName).default(DEFAULT_INDEX_FILE).volatile(),
+  autoExtract: z.boolean().default(true).volatile(),
+  extractProvider: z.string().pattern(routeId).default('').volatile(),
+  extractModel: z.string().pattern(routeId).default('').volatile(),
+  extractToolTrace: z.boolean().default(false).volatile(),
+  autoExtractTimeoutMs: z.number().min(1).max(MAX_TIMEOUT_MS).step(1).default(DEFAULT_EXTRACT_TIMEOUT_MS).volatile(),
   maxAutoMemoryBytes: byteBudget(1, DEFAULT_AUTO_MEMORY_BYTES),
-  recentMemoryCount: z.number().min(1).max(MAX_RECENT_COUNT).step(1).default(DEFAULT_RECENT_COUNT),
-});
-
-/** Source `kind` of the durable project-memory reminder message. */
-const SOURCE_KIND = 'project-memory';
+  recentMemoryCount: z.number().min(1).max(MAX_RECENT_COUNT).step(1).default(DEFAULT_RECENT_COUNT).volatile(),
+}).i18n({ zh: zh.config, en: en.config });
 
 /**
  * Normalize and validate the row configuration, resolve the process harness home.
@@ -105,12 +108,12 @@ function resolveRuntimeConfig(rowConfig) {
     throw new TypeError(`project-memory: recentMemoryCount must be an integer from 1 to ${MAX_RECENT_COUNT}`);
   }
   const markers = rowConfig?.projectRootMarkers ?? DEFAULT_PROJECT_ROOT_MARKERS;
-  if (!Array.isArray(markers) || markers.length === 0 || markers.some((marker) => typeof marker !== 'string' || marker.length === 0 || /[\\/]/.test(marker))) {
+  if (!Array.isArray(markers) || markers.length === 0 || markers.some((marker) => typeof marker !== 'string' || !markerName.test(marker))) {
     throw new TypeError('project-memory: projectRootMarkers must be a non-empty array of directory names');
   }
   const indexFile = rowConfig?.indexFile ?? DEFAULT_INDEX_FILE;
-  if (typeof indexFile !== 'string' || indexFile.length === 0 || indexFile === '.' || indexFile === '..' || /[\\/]/.test(indexFile)) {
-    throw new TypeError('project-memory: indexFile must be a plain file name inside the memory directory');
+  if (typeof indexFile !== 'string' || !indexName.test(indexFile)) {
+    throw new TypeError('project-memory: indexFile must name a top-level Markdown file other than AUTO_MEMORY.md');
   }
   memoryPathParts(indexFile);
   const dshHome = resolveDshHome();
@@ -118,6 +121,7 @@ function resolveRuntimeConfig(rowConfig) {
   return {
     maxBytes,
     maxSourceBytes,
+    extractionDisabled: !autoExtract ? 'off' : !maxBytes ? 'loading-off' : autoMemoryLimit < MIN_AUTO_MEMORY_BYTES ? 'capacity' : undefined,
     autoExtract: autoExtract && maxBytes > 0 && autoMemoryLimit >= MIN_AUTO_MEMORY_BYTES,
     extractProvider,
     extractModel,
@@ -132,85 +136,6 @@ function resolveRuntimeConfig(rowConfig) {
   };
 }
 
-/**
- * Read the source of the newest project-memory message still visible on
- * the session surface. The source records the digest of the memory *content*
- * (not of the rendered text), so re-rendering the same memory in different
- * wording still counts as the same snapshot.
- * @param session - owning session.
- * @returns the visible source, or `undefined` when no snapshot is visible.
- */
-function visibleMemorySource(session) {
-  const nodes = session.surface?.nodes;
-  if (nodes === undefined || nodes.length === 0) return undefined;
-  for (let index = nodes.length - 1; index >= 0; index -= 1) {
-    const event = session.eventAt(nodes[index]);
-    if (event?.type !== 'user/message') continue;
-    const source = event.data?.source;
-    if (source?.kind === SOURCE_KIND) return source;
-  }
-  return undefined;
-}
-
-/**
- * Load the calling project's memory and render the message that should enter
- * the next request, if the conversation is missing a current snapshot.
- * @param config - normalized runtime configuration.
- * @param states - per-session cache of the last verified snapshot.
- * @param session - the session whose step is being prepared.
- * @param location - verified location shared with the turn's automatic writer.
- * @param signal - the turn's cancellation signal.
- * @param observeIndex - track newly saved explicit notes without storing their text.
- * @returns the durable reminder message, or `undefined` when it is unchanged.
- */
-async function composeMemoryMessage(config, states, session, location, signal, observeIndex) {
-  const displayPath = memoryDirectoryDisplay(config.homeDisplay, location.slug);
-  const visible = visibleMemorySource(session);
-  const sameDirectory = visible?.memoryDirectory === displayPath;
-  const cached = states.get(session);
-  const canReuse = sameDirectory && cached && cached.memoryDir === location.memoryDir && cached.digest === visible.digest;
-  const snapshot = location.memoryDir ? await loadMemorySnapshot({
-    memoryDir: location.memoryDir,
-    createDirectory: false,
-    indexFile: config.indexFile,
-    maxSourceBytes: config.maxSourceBytes,
-    previousFingerprint: canReuse ? cached.fingerprint : undefined,
-    signal,
-  }) : { files: [] };
-  signal?.throwIfAborted();
-  if (snapshot === undefined) return undefined;
-  if (location.memoryDir) observeIndex?.(location.memoryDir, snapshot.files.find(file => file.name === snapshot.indexName)?.content);
-  const digest = memoryDigest(snapshot.files, snapshot.topics);
-  states.set(session, {
-    memoryDir: location.memoryDir,
-    digest,
-    fingerprint: snapshot.cacheable ? snapshot.fingerprint : undefined,
-  });
-  if (sameDirectory && digest === visible.digest) return undefined;
-  const rendered = renderMemoryContext({
-    files: snapshot.files,
-    topics: snapshot.topics,
-    autoName: snapshot.autoBytes ? snapshot.autoName : undefined,
-    displayPath,
-    indexFile: config.indexFile,
-    maxBytes: config.maxBytes,
-    autoExtract: config.autoExtract,
-    nearCapacity: config.autoExtract && snapshot.autoBytes >= config.maxAutoMemoryBytes * CAPACITY_THRESHOLD,
-    changed: visible !== undefined,
-    switched: visible !== undefined && !sameDirectory,
-  });
-  if (rendered.text.length === 0) return undefined;
-  return createUserMessage({
-    content: [{ type: 'text', text: rendered.text }],
-    source: {
-      kind: SOURCE_KIND,
-      form: 'snapshot',
-      digest,
-      memoryDirectory: displayPath,
-      files: rendered.includedFiles,
-    },
-  });
-}
 
 /**
  * Register the memory tool and the per-turn memory loader.
@@ -218,12 +143,47 @@ async function composeMemoryMessage(config, states, session, location, signal, o
  * @param rowConfig - row configuration from the loader.
  */
 export function apply(ctx, rowConfig) {
-  const config = resolveRuntimeConfig(rowConfig);
+  // A disposed DSH session can be reopened. Keep its pause across detach
+  // and reconfiguration until the owner resumes it or the plugin unloads.
+  const paused = new Set();
+  // Direct embedders can supply plain values. The DSH Loader supplies live
+  // references and keeps this parent mounted when a settings page saves.
+  if (typeof rowConfig?.autoExtract?.get !== 'function') {
+    return activate(ctx, resolveRuntimeConfig(rowConfig), paused);
+  }
+  const resolve = () => resolveRuntimeConfig(Object.fromEntries(
+    Object.keys(Config.dict).map(key => [key, rowConfig[key].get()]),
+  ));
+  ctx.inject(['settings'], scope => {
+    scope.effect(() => scope.settings.configure({ auto: false }, ctx.fiber));
+  });
+  // Replace tools, listeners and pending work as one Cordis child. A turn
+  // must not combine an old project's input with a new provider or index.
+  let applied = resolve();
+  const runtime = ctx.plugin({ name: 'project-memory-runtime', inject,
+    apply: (scope, config) => activate(scope, config, paused) }, applied);
+  let updates = Promise.resolve();
+  ctx.on('loader/volatile-update', () => {
+    // The Loader emits to this fiber only. Serialize restarts, including
+    // synchronous validation and update errors, without persisting twice.
+    updates = updates.then(async () => {
+      const next = resolve();
+      if (isDeepStrictEqual(next, applied)) return;
+      await runtime.update(next, true);
+      applied = next;
+    }).catch(() => ctx.logger.warn('project-memory: unable to apply settings'));
+    return updates;
+  });
+}
+
+function activate(ctx, config, paused) {
   const pending = new Map();
   const notices = new WeakMap();
-  const extraction = config.autoExtract ? installAutoExtraction(ctx, config, pending, notices) : undefined;
-  ctx.effect(() => ctx.tools.register(createMemoryTool({ ctx, config, reviewWrite: extraction?.reviewWrite })), 'project-memory.tool');
-  installMemoryPanel(ctx, config, pending, notices);
+  const extraction = config.autoExtract ? installAutoExtraction(ctx, config, pending, notices, paused) : undefined;
+  ctx.effect(() => ctx.tools.register(createMemoryTool({
+    ctx, config, reviewWrite: extraction?.reviewWrite, onMutate: extraction?.activity.invalidate,
+  })), 'project-memory.tool');
+  installMemoryPanel(ctx, config, { pending, notices, paused, extraction });
   if (config.maxBytes <= 0) return;
   const sessionStates = new WeakMap();
   ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal, modelSelection }, next) => {
@@ -239,10 +199,11 @@ export function apply(ctx, rowConfig) {
       const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
       signal.throwIfAborted();
       const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot, create: false, preview: true });
-      const message = await composeMemoryMessage(config, sessionStates, session, location, signal, extraction?.observeIndex);
+      const reminder = await projectReminder(config, session, location, signal, sessionStates, extraction?.observeIndex);
       signal.throwIfAborted();
       extraction?.begin(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir }, modelSelection);
-      if (message === undefined) return decision;
+      if (!reminder?.text) return decision;
+      const message = createUserMessage({ content: [{ type: 'text', text: reminder.text }], source: reminder.source });
       return { ...decision, messages: [...decision.messages, message] };
     } catch (error) {
       if (!signal.aborted) ctx.logger.warn('project-memory: unable to load project memory: %o', error);
