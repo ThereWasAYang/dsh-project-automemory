@@ -1,13 +1,13 @@
 {
   "meta": {
     "title": "Project Memory",
-    "description": "Manage private project notes in the Session panel. Inspect changes in chat and undo the latest automatic update."
+    "description": "Save and search private project notes, choose an extraction model, view details and token usage in the Session panel and undo automatic updates."
   },
   "config": {
     "autoExtract": "Extract and review notes with additional model calls that may incur charges. Existing notes remain readable when disabled.",
     "extractToolTrace": "Share up to 2 KiB of filtered build, test and lint summaries with the reviewer. Summaries may include commands and relative paths.",
-    "extractProvider": "Provider ID for extraction and review. Leave blank to use the session provider. Set the model too when switching providers.",
-    "extractModel": "Model ID for extraction and review. Leave blank to use the session model. Check that this service may receive project data.",
+    "extractProvider": "Dedicated extraction provider ID. Leave both IDs blank to follow each session for extraction and review.",
+    "extractModel": "Dedicated model ID for the selected provider. A partial pair suspends extraction and review.",
     "autoExtractTimeoutMs": "Timeout in milliseconds, from 1 to 2,147,483,647. Reasoning models get twice the time up to this ceiling.",
     "maxBytes": "Context budget per reminder in UTF-8 bytes, minimum 0. Zero disables both loading and extraction.",
     "maxSourceBytes": "Read limit per top-level file in bytes, minimum 1. Larger files are skipped.",

@@ -1,285 +1,40 @@
 # dsh-project-automemory
 
-[English](README.en.md) · [更新日志](docs/CHANGELOG.zh.md)
+[English](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/README.en.md) · [更新日志](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.zh.md)
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**项目级自动记忆**插件。每轮任务完成后，插件会在后台提炼值得保留的项目知识，保存到 DSH 主目录下该项目的私有目录。后续会话自动加载，也可以用 `memory` 工具查看和修改。
+让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）在同一项目的新会话中记得你的约定。插件把记忆写在 DSH 主目录下的项目私有 Markdown 文件中，仓库无需改动。
 
-例如，用户说「这个仓库用 pnpm，CI 跑的是 pnpm test:ci」，模型随后验证了命令。即使对话中没有人调用 `memory`，插件也可以自动记下这条约定，供同一项目的下次会话使用。
-
-> **自动提取和语义检查默认开启**，会额外调用模型，可能产生费用。默认使用会话模型，也可以指定辅助模型。检查会用到项目索引和已加载的工作区约定。设置 `autoExtract: false` 可停用这些后台调用，保留自动加载和 `memory` 工具。详见[自动提取](#自动提取)。
-
-记忆保存在项目目录之外，因此：
-
-- 不会像 `~/.dsh/AGENTS.md` 那样被所有项目共享、相互干扰；
-- 不会像项目里的 `AGENTS.md` 那样被同一目录下其他 agent 读到；
-- 换到另一个项目开会话时，加载的是另一个项目的记忆。
-
-设计取向参考 Claude Code 的 auto memory：项目私有、自动加载、模型可维护、人类可读。
-
-> 分发方式：**npm 注册表**（`dsh-project-automemory`）；也支持从 GitHub（Git）安装。仓库内的 `index.js` / `lib/` 是可直接运行的 ES 模块，无构建步骤。
+- **主动保存**　告诉助手要记住什么。`memory save` 立即写入带主题的摘要，长流程可以单独保存为详情。
+- **自动提取**　任务完成后，插件可在后台整理可复用的事实，检查重复和冲突。主动记忆优先。
+- **随时核对**　在会话面板查看来源、详情和提取用量，按会话暂停提取，或撤销最近一次自动更新。
 
 ## 安装
 
-需要 Node.js 24 或更高版本及 DSH `^0.3.0-rc.2`。从 0.6.0 起，插件使用 DSH 插件配置页和即时配置接口。使用 DSH 0.2.x 的用户请先升级宿主。
-
-**方式一：npm 安装（推荐）**
-
-在 DSH Web 的 **插件** 页面选择 **添加插件**，输入包名：
+需要 **Node.js 24+** 和 **DSH `^0.3.0-rc.2`**。在 DSH 的 **插件 → 添加插件** 中选择 npm，输入包名并安装到当前配置。
 
 ```text
 dsh-project-automemory
 ```
 
-或使用 CLI：
+> **费用和隐私**　自动提取和语义检查默认开启，可能额外产生模型费用。问答片段、项目记忆摘要和已加载的工作区约定等材料默认发送给会话模型。选择独立模型后，接收方可能改变。可在插件配置中关闭「自动提取与检查」，继续主动保存和加载已有记忆。请勿保存密钥。
 
-```bash
-dsh plugin --profile <profile> add dsh-project-automemory
-```
+## 验证第一条记忆
 
-也可以让 agent 调 `plugin_manager`：
+在项目中打开会话，发送这句话。
 
-```text
-install_bundle  target = dsh-project-automemory
-```
+> 请用 memory 的 save 命令记住，主题是「依赖管理」，这个项目使用 pnpm 安装依赖。
 
-**方式二：Git 安装**
+进入 **会话面板 → 项目记忆**，展开「依赖管理」，确认来源为 **主动记忆 · MEMORY.md**。在同一项目新建会话，问「这个项目用什么安装依赖？」即可验证加载效果。
 
-在 DSH Web 的 Plugins 页面选择从 Git 安装，输入仓库地址：
+## 按需查阅
 
-```text
-https://github.com/ThereWasAYang/dsh-project-automemory.git
-```
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 从 Git 或本地安装、升级插件 | [安装和更新](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.zh.md) |
+| 查看提取用量、暂停、转存或撤销 | [会话面板](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/memory.zh.md#会话面板) · [记忆提取统计](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/memory.zh.md#记忆提取统计) |
+| 找到记忆文件、检索主题或编辑 Markdown | [记忆目录](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/memory.zh.md#记忆目录) · [工具命令](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/memory.zh.md#工具命令) |
+| 了解哪些内容会发送、如何去重和淘汰 | [自动提取](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/extraction.zh.md) · [优先级](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/extraction.zh.md#优先级) |
+| 选择独立模型、调整容量或编辑 YAML | [模型选择](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/configuration.zh.md#模型选择) · [完整配置](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/configuration.zh.md#完整配置) |
+| 运行测试或准备发版 | [开发与发版](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/development.zh.md) |
 
-或使用 CLI：
-
-```bash
-dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-automemory.git
-```
-
-也可以让 agent 调 `plugin_manager`：
-
-```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
-```
-
-如需固定到已发布的版本，可在 Git 地址后加上对应的标签，例如 `#v0.6.0`。
-
-```text
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.6.0
-```
-
-**方式三：本地目录（开发用）**
-
-```text
-install_bundle  target = /path/to/dsh-project-automemory
-```
-
-安装后对**新会话**立即生效；已存在的会话会在下一轮对话开始时加载记忆。
-
-### 更新
-
-- **npm 安装**：在 **插件 → 已安装 → dsh-project-automemory** 的详情页，DSH 会自动检查 npm 上的新版本；有新版本时点击右上角的 **更新到 x.y.z** 即可。
-- **Git 安装**：不显示这个版本检查；可在 **发现** 标签页的插件索引里更新，或先移除再重装：
-
-```text
-remove_bundle   target = dsh-project-automemory
-install_bundle  target = https://github.com/ThereWasAYang/dsh-project-automemory.git
-```
-
-## 记忆目录
-
-```
-$DSH_HOME/projects/<项目 slug>/            # 默认 ~/.dsh/projects/...
-├── .project.json                         # 项目绝对路径和创建时间
-└── memory/
-    ├── MEMORY.md                         # 索引（默认第一个加载）
-    ├── AUTO_MEMORY.md                    # 自动记忆摘要和可选的详情链接
-    └── topics/                           # 按需读取的 Markdown 详情
-        ├── release.md                    # 手动整理的发布步骤示例
-        └── auto-部署-<摘要值>.md          # 插件生成的部署流程示例
-```
-
-- **项目**：从会话工作目录向上找到第一个包含 `.git` 的目录作为项目根；找不到时就用工作目录本身。可通过 `projectRootMarkers` 配置改变标记名。
-- **项目路径**在 Windows 上按磁盘中的实际拼写识别，大小写不同的同一路径会使用同一份记忆。
-- **首次创建**发生在第一次写入记忆或显式打开记忆目录时。仅开始对话、查看面板、读取或检索空项目，以及提取未产生可写条目时，都不会创建项目目录。
-- **目录名**由项目绝对路径生成，除 `[A-Za-z0-9_-]` 外的字符替换成 `-`。超过 100 个字符时保留前 80 个字符，再拼接 `-` 和 12 位路径摘要。已有的长目录经归属校验后仍会复用。若名称冲突，插件会依次尝试添加路径摘要的前 8 位和完整摘要。
-- **目录归属**由 `.project.json` 记录。如果标识损坏，或者非空目录缺少标识，插件会保留该目录，尝试使用归属明确的其他目录。若三个候选目录均无法使用，操作会报错。恢复旧记录前，请先备份新旧目录，核实项目路径，再手动合并需要的 Markdown 文件。
-- **自动加载**只读取 `memory/` 顶层不超过 `maxSourceBytes` 的 `*.md` 文件正文。先加载 `indexFile`（默认 `MEMORY.md`），再按文件名加载其他显式 Markdown，最后加载 `AUTO_MEMORY.md`。只有格式标记的空自动记忆文件会跳过。`maxBytes` 默认仍为 16 KiB。空间不足时优先保留主动记忆，自动记忆从最新一条开始按整条放入，放不下的内容可用 `memory search` 查找。将 `maxBytes` 设为 0 可停用自动加载和自动提取，记忆工具和会话面板仍可使用。
-- **每轮刷新**会检查当前项目、会话中的可见快照和文件状态。项目切换、内容变更或历史压缩导致快照消失时，插件会重新注入记忆。删除最后一个可加载文件时，会明确提示旧快照已失效。切换项目不会删除会话历史，如需完全分开上下文，请使用不同会话。
-
-注入内容是一条带 `source.kind = "project-memory"` 的普通 user 消息（`<system-reminder>` 包裹），因此可重放、可压缩、可恢复，与 DSH 会话日志机制一致。
-
-### 按主题保存和查阅详情
-
-- **自动提取**遇到值得复用的多步流程、设计理由或已验证的排障方法时，模型可在同一次提取中附上详情。插件将摘要和 `[details](topics/auto-….md)` 链接写入 `AUTO_MEMORY.md`，把详情另存为最多 4 KiB 的 Markdown 正文。文件名由插件生成。短事实只写摘要，已有记忆不会批量迁移，也不会因此改写主动索引。
-- **主动记录**可以直接在 `topics/release.md` 中维护完整的发布步骤，并在 `MEMORY.md` 写一行 `- 发布前检查版本号，详见 [发布流程](topics/release.md)`。也可以让助手通过 `memory` 工具完成这两步。关闭自动提取后，手动主题仍可用。
-- **按需读取**时，模型可用 `{"command":"view","path":"topics/release.md"}` 阅读详情，或用 `{"command":"search","path":"topics","query":"发布"}` 查找相关主题。每轮提示只列出可发现的路径，新增、改名或删除文件会刷新目录。插件递归检查最多 512 个目录项，跳过隐藏、链接和疑似敏感的名称。目录提示最多使用 2 KiB，且不超过 `maxBytes` 的八分之一。后台检查只比较自动摘要并标记是否有详情，不读取主题正文。
-- **更新与清理**时，重新确认同一事实会保留原有详情。若详情更新，插件先写新文件，再更新摘要链接。摘要被替换、判定失效或因容量不足被移除后，插件尝试清理对应的旧文件。手工修改过的文件、移到新路径的文件和仍被主动索引按原路径引用的文件会保留。
-
-## 在会话面板管理记忆
-
-打开对话右上角的**会话面板 → 项目记忆**。只有通过 DSH 所有者认证的客户端才能访问。面板显示主动索引（默认 `MEMORY.md`）中的列表项和段落，以及 `AUTO_MEMORY.md` 中的自动记忆。
-
-- **本会话自动提取**开关只影响当前会话。暂停会取消该会话排队中和正在进行的后台检查，无法收回已经发送给供应商的请求。已有记忆仍会载入，仍可主动保存。恢复后从下一轮开始，不补提取暂停期间的对话。暂停状态只保留在当前宿主运行期间。
-- **当前上下文**显示可见记忆提示的实际字节数。文件或配置已更改、尚未加载时显示**下轮预计**。展开**上下文文件**可核对其他顶层文件、截断或省略情况，以及单独的自动记忆容量。右上角可手动刷新。文件格式异常、超限、检查失败或超时时，面板会显示原因和处理建议。
-- **条目列表**按文件最近修改时间排序。自动记忆保持文件中的顺序，主动记忆优先显示文件末尾的内容。主题和正文完全相同的条目只统计一次，主动记忆优先。每页可选 1–20 条，支持翻页。客户端记住选择，选回默认值即可取消覆盖。
-- **展开记忆**可复制正文、按需查看关联详情或确认删除该条。带注释、嵌套列表等受保护块需编辑原文件。**转存到索引**将自动记忆写入主动索引，保留详情链接，再移除自动条目。若文件已经变化，插件会拒绝旧操作，请刷新后核对。
-- **打开记忆目录**会在运行 DSH 的电脑上打开项目的 `memory/` 文件夹，必要时创建目录。无法调用文件管理器时，可点击**复制路径**。
-
-### 更新提示和撤销
-
-对话输入框上方会提示新增、冲突替换或失效清理。点击展开可查看涉及的主题，也可以手动关闭。浏览器在显示时记下该次更新的时间，因此同一标签页刷新或切换会话后不会重复提醒。提示收起后，仍可在面板**撤销最近一次自动更新**。
-
-撤销会复查项目和文件版本，仅恢复本次后台检查改动的记忆及其清理的自动详情。用户主动编辑的内容会保留。手动删除和转存不在撤销范围内。撤销数据仅存在宿主内存，限原会话中该项目最近一次更新。更改配置、重启、发生后续写入或超过缓存上限都可能使撤销不可用。单次上限 4 MiB，总计最多 32 个项目、16 MiB。
-
-## 自动提取
-
-### 优先级和更新提示
-
-**适用的工作区约定（如 `AGENTS.md`） > 主动记忆（默认 `MEMORY.md`） > 自动记忆（`AUTO_MEMORY.md`）**。同一类型以新为准。工作区约定由 DSH 加载，插件不会修改约定文件。局部约定优先在其作用范围内执行，不据此永久删除项目级主动记忆。
-
-模型按含义、适用范围和上下文判断重复或冲突，插件根据来源和时间执行取舍。例如「用 npm 装依赖」和「本仓库改用 pnpm」即便主题键不同也会冲突。前端使用 pnpm、后端使用 uv 可以共存，即便两者都叫「构建」。
-
-| 新记忆 | 冲突的历史记忆 | 处理 | 对话提示 |
-|---|---|---|---|
-| 自动 | 自动 | 保留新条目，清除冲突的旧条目 | 提示已更新 |
-| 自动 | 主动 | 放弃新条目，保留主动记忆 | 无 |
-| 主动 | 自动 | 清除冲突的自动条目 | 提示已更新 |
-| 主动 | 主动 | 保留最新主动记忆，清除冲突的旧条目 | 提示已更新，任务成功完成后在该轮回答末尾再次说明 |
-
-**等义重复按同样的优先级静默去重。** 先比类型，较早的主动记忆也优先于新自动记忆。同类型再比时间，保留本次记录的新版本，包括新主题和新措辞。已在最前面的完全相同的自动条目不会反复写盘。单纯去重不会触发冲突提示。
-
-用户明确说明某条自动记忆已失效，即使没有替代内容，模型也可以引用本轮用户原文作为清理依据。插件不会按存放时间自动判废。回答末尾的提示由客户端添加，检查晚于回答完成时也能显示。宿主为当前会话保留最近 50 次更新的类型、主题、轮次和时间，不改写模型原文或历史消息。
-
-### 触发时机和数据范围
-
-- 普通会话成功结束后，通常发起一次后台请求。用户文本与最终回答可见文本各最多 4,096 个 UTF-8 字节，过长时保留首尾。跳过子代理、取消、失败、截断、中途切换项目、检测到凭据或要求不要记忆的对话。
-- 使用 `memory` 修改文件的轮次跳过对话提取，避免把删除的内容重新记下。成功新建、插入、替换或移入项目索引时，如有可比较的条目，每次写入可单独触发一次后台检查。检查只核对记忆，不再提取本轮对话。主动写入立即生效，无需等待模型。
-- 对话提取会比较索引里的列表项和段落、自动条目以及 DSH 已载入的工作区约定。若有效的工作区约定疑似含凭据，插件会跳过本轮对话提取，避免泄露凭据或漏掉约束。显式编辑检查只比较记忆，直接替换时还会核对被替换的原条目。索引中的元数据、注释、围栏代码块和疑似凭据会跳过。请求不携带可调用工具、附件、推理块、原始工具输出、其他主题文件或历史对话。
-- `extractToolTrace` 默认关闭。开启后，对话提取可附带本轮已完成的测试、构建和静态检查摘要，合计最多 2,048 个 UTF-8 字节。摘要可包含筛选后的命令（包括包名和相对源文件名）、前置环境变量名、成败状态和可识别的错误代码。无文本输出时须有明确的成功退出码。含未知参数、邮箱、连接串或疑似凭据的命令会跳过。变量值、原始输出和后台任务不会发送。显式编辑检查不使用此摘要。
-- `extractProvider` 和 `extractModel` 分别指定提取及审查使用的供应商和模型。留空的字段沿用会话里的对应值。**跨供应商切换会话时，建议同时指定两个字段**，以免继承到不兼容的组合。请求失败后插件不会自动改用其他供应商。选择其他供应商前，请确认可将上述材料发送给它。普通模型输出最多 2,048 个 token。推理模型优先使用 `none`、`minimal` 或 `low` 档，输出最多 4,096 个 token，超时时间为配置值的两倍。
-- 检查输入的 JSON 上限为 384 KiB。如果宿主提供上下文窗口，插件还会预留系统提示、消息格式和输出空间，按每个剩余 token 对应一个 UTF-8 字节保守估算输入容量。这可能比模型的实际容量小。超限时先去掉工具摘要和旧措辞。仍超限时，仅在有可整理的条目且能完整比较已有记忆时进行整理，禁止新增或根据本轮对话判定失效。无法安全检查时跳过并在宿主日志中报告阶段。
-- 每轮最多新增 3 条自动记忆，每条摘要最多 384 个 UTF-8 字节。插件会丢弃不合格条目的内容，按原编号校验全部关系。等价候选共享工作区和已有记忆的否决结果，含疑似凭据的整组候选均不写入。其他独立合规的条目仍可保留。检测到提示词注入或非法引用时整包拒绝。
-- `AUTO_MEMORY.md` 默认上限为 **65,536 个 UTF-8 字节（64 KiB）**，含文件标记、Markdown 格式和详情链接。主题文件正文单独存储。新写入和本轮再次确认的自动条目排在前面，超出容量时按整条取舍。达到 85% 时，插件在上下文中建议将常用核心约束转入索引或 `topics/*.md`。插件不会自动晋升条目。
-- 索引建议每条事实单独写一个列表项。插件按实际编辑位置跟踪新增条目，能识别插入文件顶部的修正，也会核对运行期间观察到的外部新增条目。缺少新旧依据时保留已有主动记忆。含注释或嵌套列表等复杂结构的条目会受到删除保护。
-- 模型只能返回候选事实、条目间的关系和失效证据。插件校验引用、复查文件版本，并在项目写锁内更新对应条目。模型调用期间不持锁。发现可合并的并发新增时，插件会在原超时期限内重新读取并最多再请求一次模型。如果索引条目或自动记忆已被删除或改写，会停止重试。超时、无效响应或插件卸载时放弃过期结果。写入后的下一轮会加载新快照，立即发起的下一轮可能先读到旧版本。
-
-**查看与清除**可使用 `memory` 的 `view`、`str_replace` 或 `delete`，也可直接编辑文件。编辑时保留首行标记和每行 `- **主题**: 内容` 的格式。若同名文件没有标记、格式无法识别或已超过上限，插件会保留原文件并暂停写入该文件。关闭提取后，已有文件仍会自动加载。若想清除自动记忆并停止继续积累，先关闭提取，再通过 `memory delete` 删除该项目的 `AUTO_MEMORY.md`，插件会尝试清理相应的自动详情。直接从磁盘删除摘要文件时，请另外检查 `topics/` 下的文件。
-
-**隐私保护**依赖有限的规则和模型判断。检测到常见凭据格式或明确要求不要记忆的表达时，插件会跳过提取。检查无法覆盖所有写法，模型也可能误判。涉及敏感数据时请提前关闭提取，并定期检查文件。删除记忆文件不会改写既有的 DSH 会话历史。
-
-## `memory` 工具
-
-模型可通过 `memory` 工具维护当前项目的记忆，路径均相对于该项目的 memory 目录：
-
-| command | 参数 | 作用 |
-|---|---|---|
-| `view` | `path`（省略或 `/` 表示列目录） | 列出目录或读取文件内容 |
-| `search` | `query`、可选 `path` 和 `regex` | 递归检索 Markdown，返回相对路径、行号和匹配片段 |
-| `create` | `path`、`file_text` | 新建文件（已存在则报错） |
-| `str_replace` | `path`、`old_str`、`new_str` | 替换在文件中**恰好出现一次**的文本 |
-| `insert` | `path`、`insert_line`、`insert_text` | 在指定行（0 基）前插入，保留 BOM 和原有换行风格。末尾换行只结束该行 |
-| `delete` | `path` | 删除文件 |
-| `rename` | `old_path`、`new_path` | 重命名/移动文件 |
-
-同一项目的插件写操作按顺序执行，多个本机进程共享写入锁。编辑时先写临时文件，再原子替换原文件。外部编辑器不使用该锁，请避免与插件同时编辑同一文件。记忆目录及其内部路径不支持符号链接或 Windows 目录联接。
-
-`view` 和 `search` 各返回最多 65,536 个 UTF-8 字节，截断时会保留完整字符并附上提示。`search` 默认忽略大小写并按字面匹配，`regex: true` 启用 JavaScript 正则，正则检索限时 2 秒。例如 `{"command":"search","path":"topics","query":"pnpm (test|build)","regex":true}`。省略 `path` 可从根目录检索，也可指定单个 Markdown 文件。查询限单行 512 字节，每次最多扫描 4,096 个目录或文件、16 MiB 内容，返回前 100 个匹配行。达到限制时可缩小路径或查询范围。
-
-工具会根据配置提示模型使用指定的索引文件、按需查看其他文件，并提醒模型不要保存密钥。
-
-也可直接编辑 `~/.dsh/projects/<slug>/memory/` 下的 Markdown 文件（人类可读，无需工具），改动会在该会话下一轮或之后的新会话中生效。
-
-## 配置
-
-在 DSH 的**插件 → 已安装 → dsh-project-automemory → 项目记忆 → 配置**中可以修改以下 11 项配置。开启**工具验证轨迹摘要**前请确认允许共享筛选后的命令信息。提取供应商与模型 ID 都留空时，每个会话沿用自己的模型。
-
-点击**保存更改**后，DSH 将配置写入当前配置层并重新加载插件运行逻辑。正在进行的后台提取会取消。**恢复默认值**会暂存继承值，保存后移除本层覆盖。若当前环境为只读或配置已被其他窗口更新，页面会提示。也可直接在所用 profile 的 `cordis.patch.yml` 中配置。
-
-```yaml
-- id: project-memory
-  name: 'dsh-project-automemory'
-  config:
-    maxBytes: 16384            # 注入上下文的字节预算
-    maxSourceBytes: 262144     # 单个记忆源文件上限
-    projectRootMarkers: ['.git']  # 项目根标记
-    indexFile: MEMORY.md       # 优先加载的索引文件名
-    autoExtract: true          # 自动提取和语义检查，设为 false 可全部关闭
-    extractProvider: ''        # 留空时沿用会话供应商
-    extractModel: ''           # 留空时沿用会话模型
-    extractToolTrace: false    # 是否附带过滤后的工具验证摘要
-    autoExtractTimeoutMs: 20000 # 基础超时（毫秒），推理模型翻倍
-    maxAutoMemoryBytes: 65536  # 自动记忆文件上限，同时受 maxSourceBytes 限制
-    recentMemoryCount: 5       # 会话面板默认显示条数（1–20）
-```
-
-已有 profile 中显式设置的 `maxAutoMemoryBytes` 仍然生效。要采用新默认值，可将它改为 `65536` 或移除该项。
-
-字节预算必须是安全整数。`maxBytes` 最小为 0，`maxSourceBytes` 和 `maxAutoMemoryBytes` 最小为 1。自动记忆的有效上限取后两者中的较小值，放不下格式标记和一条最小记忆时会关闭提取。`autoExtractTimeoutMs` 接受 1 至 2,147,483,647 的整数，翻倍后仍受此上限约束。
-
-## 与 `AGENTS.md` 的关系
-
-本插件是**增量**机制，不改变 DSH 既有的 AGENTS.md 加载行为：
-
-- `~/.dsh/AGENTS.md` 仍是**用户全局**指令，所有项目共享 —— 适合放跨项目的个人偏好，不适合放项目细节；
-- 项目里的 `AGENTS.md` 仍是**仓库级工作区指令**，同一目录下每个 agent 都会读到 —— 适合提交进仓库的团队约定；
-- 本插件提供**项目私有记忆**，只属于你这个用户、这个项目、这台机器 —— 适合放"我上次做到哪、这个项目有哪些坑、这个目录下我偏好的做法"。
-
-建议把 `~/.dsh/AGENTS.md` 中已有的项目相关段落迁移到对应项目的 memory 目录，只保留真正跨项目的偏好。
-
-## 与其它 DSH 记忆插件的区别
-
-- 记忆存放在 **`~/.dsh` 之下、项目目录之外**：不随仓库分发，不干扰在同一 checkout 里工作的其他 agent，也不需要提交进 Git。
-- **自动提取**从已完成的对话中筛选长期知识，另有 `memory` 工具用于显式维护。所有记忆均为可直接编辑的 Markdown。
-- **每轮对话自动加载**并在变化时自动替换旧快照，不需要手动 `/memory` 命令。
-- 采用**项目根（`.git`）**作为归属单位：monorepo 内共享一份记忆，不同仓库相互独立。
-
-## 开发与测试
-
-```bash
-# 需要 Node.js 24+
-npm test                   # 单元测试、并发测试及模拟 DSH 的插件入口测试
-npm pack --dry-run         # 可选：检查将发布的 npm 包内容
-```
-
-CI 在 Windows 和 Ubuntu 上运行测试。插件入口测试使用模拟的 DSH 接口，不需要安装宿主。
-
-中英文 README 保留在仓库根目录，其余公开文档放在 `docs/`。评审报告、设计草稿等本地资料放在 `loc_docs/`，不提交到 Git，也不打入 npm 包。
-
-本地开发时用目录方式安装，改完代码后重新执行一次安装即可热更新：
-
-```text
-install_bundle  target = /path/to/dsh-project-automemory
-```
-
-## 发版（维护者）
-
-1. 更新 `package.json` 的 `version`，同步维护[中文版更新日志](docs/CHANGELOG.zh.md)和[英文版更新日志](docs/CHANGELOG.md)。
-2. 运行 `node --test` 验证功能，用 `npm pack --dry-run` 检查打包内容。
-3. 确认已暂存本次发布的文件，再提交、打标签并推送。
-
-```bash
-git commit -m "release: v0.6.0"
-git tag v0.6.0
-git push --atomic origin main v0.6.0
-```
-
-4. 发布到 npm（先运行 `npm login`）：
-
-```bash
-npm publish
-```
-
-5. 在 GitHub Releases 页面用该标签发布说明。
-
-## 限制
-
-- 只有 `memory/` **顶层**的 `*.md` 文件正文会自动加载。`topics/` 只提供可用路径，子目录中的 Markdown 可用 `search` 检索、`view` 读取。
-- 记忆按「项目根（`.git`）」归属：monorepo 内所有子目录共享同一份记忆；多个仓库共用同一父目录时各自独立。
-- 外部编辑（非本插件工具写入）在下一轮对话开始时生效；同一轮内的改动不会即时重注入。
-- 记忆是本机 `~/.dsh` 数据，不随仓库同步；`maxBytes` 控制每次对话的记忆 token 开销。
-- 不要存放密钥；slug 与项目路径的对应关系记录在 `.project.json`。
-
-## License
-
-MIT © 2026 ThereWasAYang
+[MIT](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/LICENSE) © 2026 ThereWasAYang

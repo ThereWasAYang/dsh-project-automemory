@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { indexNotes, removeNotes } from '../lib/memory-index.js';
+import { saveNote } from '../lib/save.js';
 import { insertInMemoryFile } from '../lib/store.js';
 
 const file = 'MEMORY.md';
@@ -101,6 +102,42 @@ test('technical authentication headings survive projection without exposing lite
 		'## password = hidden', '- private', '## Safe', '- Ordinary note',
 	].join('\n');
 	assert.deepEqual(notes(markdown).map(n => n.key), ['Token', '密码', 'API key', 'Safe']);
+});
+
+test('pipes in ordinary list items do not protect them as tables or expose sensitive links', () => {
+	const table = '| Column | Type |\n| --- | --- |\n| qty | int |\n';
+	const markdown = '- **ci**: test || build\n- **env**: a | b | c\n- **regex**: (foo|bar|baz)\n\n' + table;
+	const items = notes(markdown);
+	assert.deepEqual(items.map(n => n.protectedBlock), [false, false, false, true]);
+	assert.equal(removeNotes(markdown, items.slice(0, 3)), '\n' + table);
+	const link = label => ' [details](topics/auto-' + label + '-' + 'a'.repeat(24) + '.md)';
+	assert.equal(notes('- **ci**: test' + link('sk-build')).length, 1);
+	assert.equal(notes('- **ci**: test' + link('sk-reallyprivatevalue')).length, 0);
+	assert.equal(notes('- **ci**: token=private' + link('sk-build')).length, 0);
+});
+
+test('manual edits and save hand off exact revisions in order while the directory lock is still held', async context => {
+	const dir = await mkdtemp(join(tmpdir(), 'dsh-order-'));
+	context.after(() => rm(dir, { recursive: true, force: true }));
+	const path = join(dir, file);
+	const config = { indexFile: file, maxSourceBytes: 4096, maxAutoMemoryBytes: 4096 };
+	await writeFile(path, '- old\n');
+	const observed = [];
+	async function observe(edit, name) {
+		assert.equal(name, file);
+		assert.equal(await readFile(path, 'utf8'), edit.after);
+		const markers = await readdir(join(dir, '.dsh-automemory.lock'));
+		assert.ok(markers.some(name => name.startsWith(process.pid + '-')));
+		observed.push(edit);
+	}
+	await Promise.all([
+		insertInMemoryFile(dir, file, 0, '- manual', observe),
+		saveNote(dir, config, { key: 'ci', text: 'Run tests' }, undefined, observe),
+	]);
+	assert.equal(observed.length, 2);
+	assert.equal(observed[0].before, '- old\n');
+	assert.equal(observed[0].after, observed[1].before);
+	assert.equal(observed[1].after, await readFile(path, 'utf8'));
 });
 
 test('line insertion preserves BOM, normalizes only inserted line endings, and reports exact edit bounds', async context => {

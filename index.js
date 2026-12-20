@@ -27,6 +27,7 @@ import { createMemoryTool } from './lib/tool.js';
 import { findProjectRoot, memoryPathParts, resolveProjectLocation } from './lib/paths.js';
 import { projectReminder } from './lib/context.js';
 import { installAutoExtraction } from './lib/extract.js';
+import { createExtractionUsage } from './lib/extraction-usage.js';
 import { MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
 import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
 
@@ -118,11 +119,16 @@ function resolveRuntimeConfig(rowConfig) {
   memoryPathParts(indexFile);
   const dshHome = resolveDshHome();
   const autoMemoryLimit = Math.min(maxAutoMemoryBytes, maxSourceBytes);
+  // A partial legacy route is ambiguous across sessions. Keep it editable,
+  // but never fill in its missing half from a different provider.
+  const extractionDisabled = !autoExtract ? 'off' : !maxBytes ? 'loading-off'
+    : autoMemoryLimit < MIN_AUTO_MEMORY_BYTES ? 'capacity'
+    : Boolean(extractProvider) !== Boolean(extractModel) ? 'route-incomplete' : undefined;
   return {
     maxBytes,
     maxSourceBytes,
-    extractionDisabled: !autoExtract ? 'off' : !maxBytes ? 'loading-off' : autoMemoryLimit < MIN_AUTO_MEMORY_BYTES ? 'capacity' : undefined,
-    autoExtract: autoExtract && maxBytes > 0 && autoMemoryLimit >= MIN_AUTO_MEMORY_BYTES,
+    extractionDisabled,
+    autoExtract: !extractionDisabled,
     extractProvider,
     extractModel,
     extractToolTrace,
@@ -146,10 +152,11 @@ export function apply(ctx, rowConfig) {
   // A disposed DSH session can be reopened. Keep its pause across detach
   // and reconfiguration until the owner resumes it or the plugin unloads.
   const paused = new Set();
+  const usage = createExtractionUsage();
   // Direct embedders can supply plain values. The DSH Loader supplies live
   // references and keeps this parent mounted when a settings page saves.
   if (typeof rowConfig?.autoExtract?.get !== 'function') {
-    return activate(ctx, resolveRuntimeConfig(rowConfig), paused);
+    return activate(ctx, resolveRuntimeConfig(rowConfig), paused, usage);
   }
   const resolve = () => resolveRuntimeConfig(Object.fromEntries(
     Object.keys(Config.dict).map(key => [key, rowConfig[key].get()]),
@@ -161,7 +168,7 @@ export function apply(ctx, rowConfig) {
   // must not combine an old project's input with a new provider or index.
   let applied = resolve();
   const runtime = ctx.plugin({ name: 'project-memory-runtime', inject,
-    apply: (scope, config) => activate(scope, config, paused) }, applied);
+    apply: (scope, config) => activate(scope, config, paused, usage) }, applied);
   let updates = Promise.resolve();
   ctx.on('loader/volatile-update', () => {
     // The Loader emits to this fiber only. Serialize restarts, including
@@ -176,14 +183,14 @@ export function apply(ctx, rowConfig) {
   });
 }
 
-function activate(ctx, config, paused) {
+function activate(ctx, config, paused, usage) {
   const pending = new Map();
   const notices = new WeakMap();
-  const extraction = config.autoExtract ? installAutoExtraction(ctx, config, pending, notices, paused) : undefined;
+  const extraction = config.autoExtract ? installAutoExtraction(ctx, config, pending, notices, paused, usage) : undefined;
   ctx.effect(() => ctx.tools.register(createMemoryTool({
     ctx, config, reviewWrite: extraction?.reviewWrite, onMutate: extraction?.activity.invalidate,
   })), 'project-memory.tool');
-  installMemoryPanel(ctx, config, { pending, notices, paused, extraction });
+  installMemoryPanel(ctx, config, { pending, notices, paused, extraction, usage });
   if (config.maxBytes <= 0) return;
   const sessionStates = new WeakMap();
   ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal, modelSelection }, next) => {

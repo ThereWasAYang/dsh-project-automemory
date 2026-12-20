@@ -1,6 +1,14 @@
 # Changelog
 
-[中文更新日志](CHANGELOG.zh.md)
+[中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
+
+## 0.7.0 — 2026-12-20
+
+- Expand [extraction usage](memory.md#extraction-usage) in the Session panel to check model calls, input tokens, cache hits, hit rate and output tokens. Partial results are flagged.
+- Use [`memory save`](memory.md#tool-commands) for a titled summary and optional details in one call. Explicit and automatic notes share the Markdown format. Explicit saves work while paused.
+- Choose a [dedicated model](configuration.md#model-selection) with a switch and linked menus. **Check older configurations**. An incomplete pair suspends background calls until you complete it or switch back to following each session.
+- Send stable history before conversation text. Adding automatic notes preserves existing prefixes and IDs where possible. Files and the panel still put the newest automatic notes first.
+- Shorten both overviews and organize detailed guides by task.
 
 ## 0.6.0 — 2026-12-20
 

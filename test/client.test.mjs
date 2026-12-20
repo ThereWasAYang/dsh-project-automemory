@@ -5,7 +5,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import pkg from '../package.json' with { type: 'json' };
 
-async function browser(react = {}, globals = {}, primitives = {}) {
+async function browser(react = {}, globals = {}, primitives = {}, services = {}) {
 	assert.equal(pkg.dsh.client.platform, 'web');
 	const file = new URL('../' + pkg.exports['./client'], import.meta.url);
 	let entry, dictionaries;
@@ -18,8 +18,11 @@ async function browser(react = {}, globals = {}, primitives = {}) {
 		assert.ok(pkg.dsh.client.inject.includes(id.replace(/\/client$/u, '')));
 		return primitives;
 	});
+	assert.deepEqual([...plugin.inject], ['slots', 'locale', 'remote', 'remote.models']);
+	assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-remotes'));
 	let language = 'zh';
 	plugin.apply({
+		...services,
 		effect: fn => fn(),
 		locale: {
 			register: (_, values) => { dictionaries = values; },
@@ -277,27 +280,21 @@ test('the folder POST is cancelled on unmount and a late response cannot update 
 	assert.equal(folderStates[0].busy, true);
 });
 
-test('all 11 localized configuration fields stage edits against the displayed revision and reset to inherited values', async () => {
-	const base = {
-		autoExtract: true, extractToolTrace: false, extractProvider: '', extractModel: '', autoExtractTimeoutMs: 20000,
-		maxBytes: 16384, maxSourceBytes: 262144, maxAutoMemoryBytes: 65536, recentMemoryCount: 5,
-		indexFile: 'MEMORY.md', projectRootMarkers: ['.git'],
-	};
+const base = {
+	autoExtract: true, extractToolTrace: false, extractProvider: '', extractModel: '', autoExtractTimeoutMs: 20000,
+	maxBytes: 16384, maxSourceBytes: 262144, maxAutoMemoryBytes: 65536, recentMemoryCount: 5,
+	indexFile: 'MEMORY.md', projectRootMarkers: ['.git'],
+};
+
+test('all 11 localized configuration fields stage edits against the displayed revision and reset to inherited values', async context => {
 	const languages = await Promise.all(['en', 'zh'].map(async lang =>
 		JSON.parse(await readFile(new URL('../locale/' + lang + '.json', import.meta.url), 'utf8'))));
 	for (const { config } of languages) {
 		assert.deepEqual(Object.keys(config).sort(), Object.keys(base).sort());
 		for (const key of Object.keys(base)) assert.ok(config[key]?.length > 5);
 	}
-	const states = [];
-	let step;
-	const { slots, dictionaries } = await browser({
-		useState(value) {
-			const i = step++;
-			if (states.length === i) states.push(value);
-			return [states[i], next => { states[i] = next; }];
-		},
-	});
+	const client = await mountedClient(context);
+	const { slots, dictionaries } = client;
 	const { options, component } = slots.get('plugins.row.config');
 	assert.equal(options.key, pkg.name + '#project-memory');
 	const t = (key, vars) => dictionaries.zh[key].replace(/\{(\w+)\}/gu, (_, name) => vars[name]);
@@ -307,10 +304,8 @@ test('all 11 localized configuration fields stage edits against the displayed re
 	const view = component({ view: 'page', t, form: {
 		state, mutate: async (ops, revision) => { calls.push(JSON.parse(JSON.stringify({ ops, revision }))); return true; },
 	} });
-	function render() {
-		step = 0;
-		return view.type(view.props).children.at(-1);
-	}
+	const mount = client.mount();
+	const render = () => mount(view).children.at(-1);
 	function nodes(node) {
 		return node?.children ? [node, ...node.children.flat().flatMap(nodes)] : [];
 	}
@@ -318,7 +313,8 @@ test('all 11 localized configuration fields stage edits against the displayed re
 		return nodes(render()).find(node => node.props?.['aria-label'] === t(key)).props;
 	}
 	const change = (key, value) => control(key).onChange({ target: { value } });
-	for (const name of Object.keys(base)) assert.ok(control(name));
+	for (const name of Object.keys(base).filter(key => !['extractProvider', 'extractModel'].includes(key))) assert.ok(control(name));
+	assert.ok(!nodes(render()).some(node => node.type === 'select'));
 	assert.equal(control('autoExtract')['aria-describedby'], 'test-autoExtract');
 	assert.equal(control('extractToolTrace')['aria-describedby'], 'test-extractToolTrace');
 	assert.equal(control('projectRootMarkers').rows, 2);
@@ -344,6 +340,9 @@ test('all 11 localized configuration fields stage edits against the displayed re
 	assert.equal(render().props.state.invalid, false);
 	assert.equal(render().props.state.dirty, false);
 	control('extractToolTrace').onClick();
+	control('separateModel').onClick();
+	assert.ok(render().props.state.invalid);
+	await settle();
 	change('extractProvider', 'example');
 	change('extractModel', 'demo');
 	change('projectRootMarkers', '.root\n.git\n.root');
@@ -390,15 +389,19 @@ test('all 11 localized configuration fields stage edits against the displayed re
 
 // Exercise component interactions without adding a browser runtime to the package.
 // Each mounted component owns its hook slots. Render after settling queued requests.
-async function mountedClient(context, fetch, primitives) {
+async function mountedClient(context, fetch, primitives, catalog = async () => ({
+	ok: true, value: { groups: [{ id: 'example', models: [{ id: 'demo' }] }] },
+})) {
 	const timers = new Map();
+	const subscriptions = new Map();
+	const on = (name, fn) => { subscriptions.set(name, fn); return () => subscriptions.delete(name); };
 	const target = { addEventListener() {}, removeEventListener() {} };
 	let active;
 	function slot(create) {
 		const index = active.index++;
 		return active.hooks[index] ??= create();
 	}
-	const { slots } = await browser({
+	const { slots, dictionaries } = await browser({
 		useState(initial) {
 			const state = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }));
 			return [state.value, next => { state.value = typeof next === 'function' ? next(state.value) : next; }];
@@ -414,8 +417,9 @@ async function mountedClient(context, fetch, primitives) {
 		fetch, AbortController, document: target, window: target,
 		setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
 		clearTimeout: fn => timers.delete(fn),
-	}, primitives);
+	}, primitives, { remote: { models: { catalog }, $on: on }, on });
 	return {
+		slots, dictionaries, subscriptions,
 		mount(name) {
 			const state = { hooks: [] };
 			const root = slots.get(name)?.component({
@@ -443,6 +447,311 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const descendants = node => node?.children ? [node, ...node.children.flat().flatMap(descendants)] : [];
 const findButton = (node, key) => descendants(node).find(child => child.type === 'button'
 	&& (child.props?.['aria-label'] === key || child.children.includes(key)));
+
+const directory = {
+	ok: true, value: {
+		routableProviders: ['one', 'two'],
+		groups: [
+			{ id: 'one', name: 'Provider', models: [{ id: 'shared' }, { id: 'only-one' }] },
+			{ id: 'two', name: 'Provider', models: [{ id: 'shared' }, { id: 'two/model' }] },
+			{ id: 'unlisted', models: [{ id: 'draft' }] },
+		],
+		failures: [], discovered: [{ id: 'probe' }], default: { provider: 'one', model: 'shared' },
+	},
+};
+
+async function settingsClient(context, initial = {}, inherited = base) {
+	let source = directory, reads = 0;
+	const client = await mountedClient(context, undefined, undefined, async () => {
+		reads++;
+		if (source instanceof Error) throw source;
+		return source;
+	});
+	const { component } = client.slots.get('plugins.row.config');
+	const mutations = [];
+	const state = { status: 'ready', value: { ...inherited, ...initial }, base: inherited, user: initial, revision: 15, writable: true };
+	const form = {
+		state,
+		async mutate(ops, revision) {
+			assert.equal(revision, state.revision);
+			mutations.push(ops);
+			state.user = { ...state.user };
+			for (const { path: [key], op, value } of ops) {
+				if (op === 'unset') delete state.user[key];
+				else state.user[key] = value;
+			}
+			state.value = { ...state.base, ...state.user };
+			state.revision++;
+			return true;
+		},
+	};
+	const view = component({ view: 'page', t: key => key, form });
+	const mount = client.mount();
+	const render = () => mount(view).children.at(-1);
+	const field = key => descendants(render()).find(node => node.props?.['aria-label'] === key);
+	const choose = (key, value) => field(key).props.onChange({ target: { value } });
+	const button = key => findButton(render(), key)?.props.onClick();
+	render();
+	await settle();
+	return {
+		render, button, field, choose, state, mutations, subscriptions: client.subscriptions,
+		warning: code => descendants(render()).some(child => child.props?.code === code),
+		save: () => render().props.onSave(),
+		get reads() { return reads; }, set source(value) { source = value; },
+	};
+}
+
+test('the dedicated model picker is lazy, catalog-only, and clears equal model IDs on a provider switch', async context => {
+	const ui = await settingsClient(context);
+	const options = key => descendants(ui.field(key)).filter(n => n.type === 'option').map(n => n.props.value);
+	assert.equal(ui.reads, 0);
+	assert.equal(ui.field('extractProvider'), undefined);
+	ui.button('separateModel');
+	assert.equal(ui.field('extractModel').type, 'select');
+	assert.equal(ui.field('extractProvider').type, 'select');
+	assert.equal(ui.render().props.state.invalid, true);
+	await settle();
+	assert.equal(ui.reads, 1);
+	assert.deepEqual(options('extractProvider'), ['', 'one', 'two']);
+	assert.equal(ui.field('extractProvider').props.value, '');
+	assert.equal(ui.field('extractModel').props.disabled, true);
+	ui.choose('extractProvider', 'one');
+	assert.deepEqual(options('extractModel'), ['', 'shared', 'only-one']);
+	ui.choose('extractModel', 'probe');
+	assert.equal(ui.field('extractModel').props.value, '');
+	ui.choose('extractModel', 'shared');
+	assert.equal(ui.render().props.state.invalid, false);
+	ui.choose('extractProvider', 'two');
+	assert.deepEqual(options('extractModel'), ['', 'shared', 'two/model']);
+	assert.equal(ui.field('extractModel').props.value, '');
+	assert.ok(ui.render().props.state.invalid);
+	await ui.save();
+	assert.equal(ui.mutations.length, 0);
+	ui.choose('extractModel', 'shared');
+	await ui.save();
+	assert.deepEqual(ui.state.user, { extractProvider: 'two', extractModel: 'shared' });
+	assert.equal(ui.reads, 2, 'revalidates the pair before persisting');
+	const reopened = await settingsClient(context, ui.state.user);
+	assert.equal(reopened.field('extractModel').props.value, 'shared');
+	assert.equal(reopened.field('extractProvider').props.value, 'two');
+	reopened.button('separateModel');
+	assert.equal(reopened.field('extractModel'), undefined);
+	assert.equal(reopened.subscriptions.size, 0);
+	await reopened.save();
+	assert.equal(reopened.state.value.extractProvider, '');
+	assert.equal(reopened.state.value.extractModel, '');
+	assert.equal(reopened.state.value.autoExtract, true);
+});
+
+test('partial, removed and inherited model pairs remain visible until explicitly repaired or discarded', async context => {
+	for (const initial of [{ extractProvider: 'one' }, { extractModel: 'only-one' }]) {
+		const ui = await settingsClient(context, initial);
+		assert.equal(ui.field('separateModel').props['aria-checked'], true);
+		assert.ok(ui.warning('route-incomplete'));
+		assert.ok(ui.render().props.state.invalid);
+		assert.equal(ui.field('extractProvider').props['aria-invalid'], !initial.extractProvider);
+		assert.equal(ui.field('extractModel').props['aria-invalid'], !initial.extractModel);
+		if (initial.extractModel) {
+			const option = descendants(ui.field('extractModel')).find(n => n.type === 'option' && n.props.value === initial.extractModel);
+			assert.equal(option.children[0], initial.extractModel);
+		}
+		if (!initial.extractProvider) ui.choose('extractProvider', 'two');
+		assert.equal(ui.field('extractModel').props.value, '');
+		ui.choose('extractModel', 'shared');
+		await ui.save();
+		assert.equal(ui.state.value.extractModel, 'shared');
+		assert.equal(ui.state.value.extractProvider, initial.extractProvider ?? 'two');
+		assert.ok(!ui.warning('route-incomplete'));
+	}
+	const gone = await settingsClient(context, { extractProvider: 'deleted' });
+	assert.ok(gone.warning('incompleteRemoved'));
+	assert.equal(descendants(gone.render()).filter(node => node.props?.code).length, 1);
+	assert.equal(gone.field('extractModel').props['aria-invalid'], false, 'only highlight an actionable field');
+	assert.ok(findButton(gone.render(), 'retry'));
+	assert.equal(gone.field('extractProvider').props['aria-invalid'], true);
+	const ui = await settingsClient(context, { extractProvider: 'one', extractModel: 'missing' },
+		{ ...base, extractProvider: 'two', extractModel: 'two/model' });
+	assert.ok(ui.warning('routeRemoved'));
+	assert.equal(ui.field('extractModel').props.value, 'missing');
+	ui.button('reset');
+	assert.equal(ui.field('extractModel').props.value, 'two/model');
+	assert.equal(ui.render().props.state.invalid, false);
+	ui.button('discard');
+	assert.equal(ui.field('extractModel').props.value, 'missing');
+	ui.button('reset');
+	await ui.save();
+	assert.deepEqual(ui.state.user, {});
+	assert.equal(ui.field('extractProvider').props.value, 'two');
+	assert.equal(ui.field('extractModel').props.value, 'two/model');
+});
+
+test('only a new route or re-enabling extraction needs a catalog check to save unrelated settings', async context => {
+	for (const initial of [{ extractProvider: 'one', extractModel: 'only-one' }, { extractModel: 'only-one' }]) {
+		const ui = await settingsClient(context, initial);
+		ui.source = new Error('offline');
+		ui.subscriptions.get('connection/reset')();
+		await settle();
+		assert.ok(ui.warning('catalog-failed'));
+		ui.button('autoExtract');
+		ui.choose('maxBytes', '8192');
+		assert.equal(ui.render().props.state.invalid, false);
+		await ui.save();
+		assert.equal(ui.reads, 2);
+		assert.deepEqual(ui.state.user, { ...initial, autoExtract: false, maxBytes: 8192 });
+		ui.button('autoExtract');
+		await ui.save();
+		assert.equal(ui.mutations.length, 1);
+		assert.equal(ui.state.value.autoExtract, false);
+	}
+	const fresh = await settingsClient(context);
+	fresh.button('separateModel');
+	fresh.choose('maxBytes', '8192');
+	await fresh.save();
+	assert.equal(fresh.mutations.length, 0, 'cannot enable a new empty pair alongside unrelated edits');
+});
+
+test('a save follows the most recent catalog refresh without clearing selections or using a stale result', async context => {
+	for (const removed of [false, true]) {
+		const ui = await settingsClient(context, { extractProvider: 'one', extractModel: 'only-one' });
+		ui.choose('extractModel', 'shared');
+		const slow = Promise.withResolvers();
+		ui.source = slow.promise;
+		const saving = ui.save();
+		assert.ok(ui.render().props.state.saving);
+		assert.equal(descendants(ui.field('extractProvider')).filter(n => n.type === 'option').length, 3);
+		assert.equal(ui.field('extractModel').props.value, 'shared');
+		ui.source = removed ? { ok: true, value: { groups: [directory.value.groups[1]] } } : directory;
+		ui.subscriptions.get('settings/document-updated')();
+		await settle();
+		assert.equal(ui.render().props.state.saving, false);
+		assert.equal(ui.mutations.length, removed ? 0 : 1);
+		assert.equal(ui.state.user.extractModel, removed ? 'only-one' : 'shared');
+		slow.resolve(removed ? directory : { ok: false });
+		await saving;
+		await settle();
+		assert.equal(ui.warning('routeRemoved'), removed);
+		assert.equal(ui.field('extractModel').props.value, 'shared');
+		assert.equal(ui.mutations.length, removed ? 0 : 1);
+	}
+});
+
+test('reversing the independent-model switch leaves no empty draft or stale revision', async context => {
+	for (const initial of [{}, { extractProvider: 'one', extractModel: 'shared' }]) {
+		const ui = await settingsClient(context, initial);
+		ui.button('separateModel');
+		ui.render();
+		await settle();
+		if (!initial.extractProvider) ui.choose('extractProvider', 'one');
+		ui.button('separateModel');
+		assert.equal(ui.render().props.state.dirty, false);
+		assert.equal(findButton(ui.render(), 'discard'), undefined);
+		ui.state.revision++;
+		assert.equal(ui.warning('configStale'), false);
+	}
+});
+
+test('duplicate and malformed catalog entries do not introduce ambiguous choices', async context => {
+	const ui = await settingsClient(context);
+	ui.source = { ok: true, value: { groups: [
+		null, { id: 'missing' }, { id: 'one', models: [null, { id: 'shared' }, { id: 'shared' }] },
+		{ id: 'one', models: [{ id: 'other' }] }, { id: 'invalid', models: [{}] },
+	] } };
+	ui.button('separateModel');
+	ui.render();
+	await settle();
+	const choices = key => descendants(ui.field(key)).filter(n => n.type === 'option').map(n => n.props.value);
+	assert.deepEqual(choices('extractProvider'), ['', 'one']);
+	ui.choose('extractProvider', 'one');
+	assert.deepEqual(choices('extractModel'), ['', 'shared']);
+});
+
+test('catalog errors, invalidations and late responses preserve drafts and cannot switch or save a removed route', async context => {
+	const ui = await settingsClient(context, { extractProvider: 'one', extractModel: 'only-one' });
+	ui.choose('extractModel', 'shared');
+	ui.source = new Error('sensitive gateway details');
+	await ui.save();
+	assert.ok(ui.warning('catalog-failed'));
+	assert.equal(ui.field('extractModel').props.value, 'shared');
+	assert.equal(ui.state.user.extractModel, 'only-one');
+	assert.equal(ui.render().props.state.invalid, true);
+	assert.doesNotMatch(JSON.stringify(ui.render()), /sensitive/u);
+	ui.source = { ok: true, value: { groups: [], failures: [] } };
+	await ui.button('retry');
+	assert.ok(ui.warning('catalogEmpty'));
+	ui.source = { ok: true, value: { ...directory.value, failures: [{ id: 'one', message: 'sensitive' }] } };
+	await ui.button('retry');
+	assert.ok(ui.warning('catalogPartial'));
+	assert.equal(ui.field('extractProvider').props.value, 'one');
+	assert.ok(ui.render().props.state.invalid);
+	const late = Promise.withResolvers();
+	ui.source = late.promise;
+	ui.subscriptions.get('llm/adapters-updated')();
+	ui.source = directory;
+	ui.subscriptions.get('connection/reset')();
+	await settle();
+	late.resolve({ ok: false, error: { message: 'late' } });
+	await settle();
+	assert.equal(ui.render().props.state.invalid, false);
+	ui.source = { ok: true, value: { groups: [directory.value.groups[1]] } };
+	await ui.save();
+	assert.equal(ui.mutations.length, 0);
+	assert.ok(ui.warning('routeRemoved'));
+	ui.source = { ok: false, error: { message: 'not available' } };
+	await ui.button('retry');
+	assert.ok(ui.warning('catalog-failed'));
+	ui.button('separateModel');
+	await ui.save();
+	assert.deepEqual(ui.state.user, { extractProvider: '', extractModel: '' });
+});
+
+test('a provider-only model update refreshes an open picker without switching the saved selection', async context => {
+	const ui = await settingsClient(context, { extractProvider: 'one', extractModel: 'only-one' });
+	const refresh = ui.subscriptions.get('llm/models-updated');
+	ui.source = { ok: true, value: { groups: [{ id: 'one', models: [{ id: 'other' }] }] } };
+	refresh('one');
+	await settle();
+	assert.equal(ui.reads, 2);
+	assert.ok(ui.warning('routeRemoved'));
+	assert.equal(ui.field('extractModel').props.value, 'only-one');
+	assert.equal(ui.field('extractModel').props['aria-invalid'], true);
+	ui.source = directory;
+	refresh('one');
+	await settle();
+	assert.ok(!ui.warning('routeRemoved'));
+	assert.equal(ui.field('extractModel').props.value, 'only-one');
+	assert.equal(ui.field('extractModel').props['aria-invalid'], false);
+	assert.equal(ui.mutations.length, 0);
+	ui.button('separateModel');
+	ui.render();
+	assert.equal(ui.subscriptions.has('llm/models-updated'), false);
+});
+
+test('the usage disclosure distinguishes zero and missing values and uses the host’s paired hit rate', async context => {
+	const usage = { calls: 3, inputTokens: 12000, cacheReadTokens: 8100, hitRate: .81, outputTokens: 0, incomplete: true };
+	const client = await mountedClient(context, async () => Response.json({
+		items: [], defaultCount: 5, offset: 0, totalCount: 0, counts: {}, context: { files: [], omitted: [], truncated: [] },
+		issues: [], extractionUsage: usage,
+	}));
+	const panel = client.mount('conversation.session.panel.section');
+	const metrics = client.mount(), stats = client.mount();
+	panel();
+	await settle();
+	const usageView = descendants(metrics(descendants(panel()).find(n => n.props?.data))).find(n => n.props?.usage);
+	const render = () => stats(usageView);
+	const control = () => descendants(render()).find(node => node.type === 'button');
+	assert.equal(control().props['aria-expanded'], false);
+	assert.equal(descendants(render()).some(n => n.type === 'dl'), false);
+	control().props.onClick();
+	assert.equal(control().props['aria-expanded'], true);
+	const values = () => descendants(render()).filter(n => n.type === 'dd').map(n => n.children[0]);
+	assert.deepEqual(values(), ['3', '12,000', '8,100', '81%', '0']);
+	assert.match(JSON.stringify(render()), /missingUsage/u);
+	usageView.props.usage = { ...usage, inFlight: 1 };
+	assert.match(JSON.stringify(render()), /usagePending/u);
+	assert.ok(descendants(render()).some(n => n.props?.['aria-description'] === 'rateHint'));
+	usageView.props.usage = { calls: 1, hitRate: null, inputTokens: 0, outputTokens: null, cacheReadTokens: 0 };
+	assert.deepEqual(values(), ['1', '0', '0', 'noData', 'noData']);
+});
 
 test('a refresh triggered by undo preserves both success feedback and conflict explanations', async context => {
 	for (const ok of [true, false]) {

@@ -1,7 +1,7 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.6.0",
-  "description": "Private project memory for DeepSeek Harness. Search topic files, manage notes in the Session panel and undo automatic updates in chat.",
+  "version": "0.7.0",
+  "description": "Private project memory for DeepSeek Harness. Save and search notes, choose an extraction model and track token usage in the Session panel.",
   "type": "module",
   "scripts": {
     "test": "node --test"
@@ -24,8 +24,7 @@
     "README.md",
     "README.en.md",
     "LICENSE",
-    "docs/CHANGELOG.md",
-    "docs/CHANGELOG.zh.md"
+    "docs/*.md"
   ],
   "icon": "./icon.svg",
   "keywords": [
@@ -80,6 +79,7 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-primitives"
       ]

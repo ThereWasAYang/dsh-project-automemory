@@ -174,13 +174,13 @@ test('duplicate chains retain only the newest eligible note from the highest pri
 	const chain = [['duplicate', 'a0', 'a1'], ['duplicate', 'a1', 'a2']];
 	for (const order of [chain, [...chain].reverse()]) {
 		const plain = decide(order, 0, []);
-		assert.deepEqual([...plain.remove], ['auto1', 'auto2']);
+		assert.deepEqual([...plain.remove], ['auto1', 'auto0']);
 		const current = decide([...order, ['duplicate', 'n0', 'a2']]);
 		assert.deepEqual([...current.additions.keys()], ['new']);
-		assert.deepEqual([...current.remove], ['auto0', 'auto1', 'auto2']);
+		assert.deepEqual([...current.remove], ['auto2', 'auto1', 'auto0']);
 		const explicit = decide([...order, ['duplicate', 'n0', 'a2'], ['duplicate', 'm1', 'a0'], ['duplicate', 'm0', 'm1']], 2);
 		assert.deepEqual(explicit.drop, [saved[1]]);
-		assert.deepEqual([...explicit.remove], ['auto0', 'auto1', 'auto2']);
+		assert.deepEqual([...explicit.remove], ['auto2', 'auto1', 'auto0']);
 		assert.equal(explicit.additions.size, 0);
 		assert.deepEqual(explicit.changes, []);
 	}

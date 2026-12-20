@@ -55,6 +55,7 @@ async function simulate(context, config = {}, { web = true } = {}) {
 	let respond = () => '{"memories":[]}';
 	const llm = {
 		modelInfo: { reasoning: { efforts: [{ id: 'low' }] } },
+		async isModelInCatalog() { return true; },
 		async prepareCall(route, signal, configure) {
 			signal.throwIfAborted();
 			const { provider, model, ...controls } = route;
@@ -254,6 +255,185 @@ const review = (relations, expired = []) => JSON.stringify({ memories: [], relat
 const status = async host => (await (await host.panel({ updates: 1 })).json());
 const modelSelection = { provider: 'test-provider', model: 'test-model' };
 const inputOf = (options) => JSON.parse(options.messages[0].content[0].text);
+
+function commonBytes(left, right) {
+	const a = Buffer.from(left), b = Buffer.from(right);
+	let i = 0;
+	while (i < a.length && i < b.length && a[i] === b[i]) i++;
+	return i;
+}
+
+test('the actual wire prefix covers all stable facts before evidence and turn text, including manual review', async context => {
+	const host = await simulate(context, { extractToolTrace: true });
+	await create(host, 'MEMORY.md', '- **rule**: Use pnpm.\n');
+	await auto(host, ...Array.from({ length: 40 }, (_, i) => '**记忆' + i + '**: ' + '项目约定'.repeat(6)));
+	for (const id of ['A', 'B']) {
+		await host.turn({ text: id + ' question' });
+		host.emit('user/message', { source: { kind: 'agent-instructions', baseline: true },
+			content: [{ type: 'text', text: 'Stable workspace convention' }] }, 'append');
+		shellCheck(host, 'npm test', 'ok');
+		await host.complete(id + ' answer');
+	}
+	const [a, b] = host.requests.map(call => call.messages[0].content[0].text);
+	assert.equal(host.requests[0].system, host.requests[1].system);
+	assert.deepEqual(Object.keys(JSON.parse(a)), ['workspace', 'saved', 'automatic', 'previous', 'toolTrace', 'user', 'answer']);
+	assert.equal(commonBytes(a, b), Buffer.from(a).indexOf('A question'));
+	assert.ok(commonBytes(a, b) > 4000);
+	assert.deepEqual(JSON.parse(a).automatic.map(row => row.key), Array.from({ length: 40 }, (_, i) => '记忆' + (39 - i)));
+	await host.turn({ modelSelection });
+	await host.execute({ command: 'str_replace', path: 'MEMORY.md', old_str: 'pnpm', new_str: 'npm' });
+	await host.complete('not sent');
+	const manual = inputOf(host.requests[2]);
+	assert.deepEqual(Object.keys(manual), ['workspace', 'saved', 'automatic', 'previous']);
+	assert.equal(manual.previous[0].text, 'Use pnpm.');
+	assert.deepEqual(manual.automatic, JSON.parse(a).automatic);
+});
+
+test('append preserves wire IDs while corrections, expiry and detail ownership follow the current snapshot', async context => {
+	const host = await simulate(context);
+	await auto(host, '**db**: SQLite', '**build**: npm');
+	const take = async (output, text = 'done') => {
+		await host.turn({ text });
+		host.respond(() => output);
+		await host.complete('done');
+		return host.requests.at(-1).messages[0].content[0].text;
+	};
+	const first = await take(JSON.stringify({ memories: [{ key: 'ci', text: 'Check CI', detail: 'Run both suites' }], relations: [] }));
+	const appended = await take(note('database', 'Postgres', [['conflict', 'a1', 'n0']]));
+	const rows = text => JSON.parse(text).automatic;
+	assert.deepEqual(rows(appended).slice(0, 2), rows(first));
+	assert.equal(commonBytes(first, appended), first.indexOf('],"previous"'));
+	assert.deepEqual(rows(appended)[2], { id: 'a2', key: 'ci', text: 'Check CI', hasDetail: true });
+	const corrected = await take(review([], [['a0', 'remove npm']]), 'remove npm');
+	assert.equal(commonBytes(appended, corrected), appended.indexOf('db"'));
+	assert.deepEqual(rows(corrected).map(row => row.key), ['build', 'ci', 'database']);
+	const deleted = await take(note('checks', 'Check both suites', [['duplicate', 'n0', 'a0']]));
+	assert.equal(commonBytes(corrected, deleted), corrected.indexOf('build"'));
+	assert.deepEqual(rows(deleted).map(row => [row.id, row.key]), [['a0', 'ci'], ['a1', 'database']]);
+	const data = await panelData(host);
+	assert.deepEqual(data.items.map(item => [item.key, item.hasDetail]), [['checks', true], ['database', false]]);
+	assert.match((await (await panelAction(host, 'detail', { id: data.items[0].id })).json()).detail, /Run both suites/u);
+	assert.deepEqual(host.warnings, []);
+});
+
+test('eviction only renumbers the surviving wire entries and the next model decision targets the right fact', async context => {
+	const original = autoHeader + '- **B**: second\n- **A**: oldest\n';
+	const host = await simulate(context, { maxAutoMemoryBytes: Buffer.byteLength(original) });
+	await create(host, 'AUTO_MEMORY.md', original);
+	await host.turn();
+	host.respond(() => note('C', 'newest'));
+	await host.complete('done');
+	assert.equal(await contents(host), autoHeader + '- **C**: newest\n- **B**: second\n');
+	await host.turn();
+	host.respond(() => review([['conflict', 'a0', 'a1']]));
+	await host.complete('done');
+	const [before, after] = host.requests.map(request => request.messages[0].content[0].text);
+	assert.equal(commonBytes(before, after), before.indexOf('A"'));
+	assert.deepEqual(JSON.parse(after).automatic.map(row => [row.id, row.key]), [['a0', 'B'], ['a1', 'C']]);
+	assert.equal(await contents(host), autoHeader + '- **C**: newest\n');
+	assert.deepEqual(host.warnings, []);
+});
+
+const withUsage = (text, ...samples) => [
+	{ type: 'text-delta', index: 0, text },
+	...samples.map(usage => ({ type: 'usage', usage })),
+	{ type: 'finish', reason: { kind: 'stop' } },
+];
+const usageOf = async host => (await panelData(host)).extractionUsage;
+
+test('usage counts only dispatched project-memory calls and weights automatic and manual samples per session', async context => {
+	const host = await simulate(context);
+	const empty = { calls: 0, inputTokens: null, cacheReadTokens: null, hitRate: null, outputTokens: null, incomplete: false };
+	assert.deepEqual(await usageOf(host), empty);
+	const first = { inputTokens: 500, cacheWriteTokens: 500, cacheReadTokens: 9000, outputTokens: 140,
+		totalTokens: 10140, reasoningTokens: 80, extra: 'private text' };
+	host.respond(() => withUsage(review([]), { inputTokens: 3, outputTokens: 2 }, first));
+	await host.turn({ text: 'private question' });
+	await host.complete('private answer');
+	assert.deepEqual(await usageOf(host), { calls: 1, inputTokens: 10000, cacheReadTokens: 9000,
+		hitRate: .9, outputTokens: 140, incomplete: false });
+	host.respond(() => withUsage(review([]), { inputTokens: 800, cacheReadTokens: 200, outputTokens: 60 }));
+	await host.turn({ modelSelection });
+	await create(host, 'MEMORY.md', '- private fact\n- other\n');
+	await host.complete('ok');
+	const combined = { calls: 2, inputTokens: 11000, cacheReadTokens: 9200,
+		hitRate: 9200 / 11000, outputTokens: 200, incomplete: false };
+	assert.deepEqual(await usageOf(host), combined);
+	assert.equal(inputOf(host.requests[1]).user, undefined);
+	assert.ok(host.requests.every(call => call.purpose === 'project-memory'));
+	assert.equal((await (await host.panel()).json()).extractionUsage, undefined);
+	assert.equal((await panelData(host, { updates: 1 })).extractionUsage, undefined);
+	host.llm.prepareCall = async () => { throw new Error('no route'); };
+	await host.turn();
+	await host.complete('failed before dispatch');
+	await host.select('other');
+	assert.deepEqual(await usageOf(host), combined);
+	host.newSession();
+	assert.deepEqual(await usageOf(host), empty);
+});
+
+test('usage includes a real retry and malformed responses, never double counts totals or guesses missing hits', async context => {
+	const host = await simulate(context);
+	host.respond(async () => {
+		if (host.requests.length === 1) {
+			await auto(host, '**parallel**: Other process.');
+			return withUsage(note('db', 'SQLite'), { inputTokens: 60, cacheReadTokens: 40, outputTokens: 3 });
+		}
+		return withUsage(note('db', 'SQLite'), { inputTokens: 80, cacheReadTokens: 10, outputTokens: 5, totalTokens: 105 });
+	});
+	await host.turn();
+	await host.complete('ok');
+	assert.deepEqual(await usageOf(host), { calls: 2, inputTokens: 200, cacheReadTokens: 50,
+		hitRate: .25, outputTokens: 8, incomplete: false });
+	for (const chunks of [
+		withUsage('malformed', { inputTokens: 50, outputTokens: 2, totalTokens: 1002 }),
+		withUsage(review([])), withUsage(review([]), { inputTokens: -4, outputTokens: NaN }),
+	]) {
+		host.respond(() => chunks);
+		await host.turn();
+		await host.complete('ok');
+	}
+	assert.deepEqual(await usageOf(host), { calls: 5, inputTokens: 1200, cacheReadTokens: 50,
+		hitRate: .25, outputTokens: 10, incomplete: true });
+	host.newSession();
+	await host.turn();
+	await host.complete('ok');
+	assert.deepEqual(await usageOf(host), { calls: 1, inputTokens: null, cacheReadTokens: null,
+		hitRate: null, outputTokens: null, incomplete: true });
+	host.newSession();
+	host.respond(() => withUsage(review([]), { inputTokens: 0, outputTokens: 4, totalTokens: 4 }));
+	await host.turn();
+	await host.complete('ok');
+	assert.deepEqual(await usageOf(host), { calls: 1, inputTokens: 0, cacheReadTokens: 0,
+		hitRate: null, outputTokens: 4, incomplete: false });
+});
+
+test('stream errors and cancellation settle the last reported usage exactly once', async context => {
+	for (const abort of [true, false]) {
+		const host = await simulate(context);
+		const pending = Promise.withResolvers(), received = Promise.withResolvers();
+		host.llm.prepareCall = async config => ({
+			config, async *stream() {
+				yield { type: 'usage', usage: { inputTokens: 4, cacheReadTokens: 6, outputTokens: 2 } };
+				received.resolve();
+				await pending.promise;
+				if (!abort) throw new Error('private message');
+				yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 100 } };
+			},
+		});
+		await host.turn();
+		const running = host.complete('ok');
+		await received.promise;
+		assert.equal((await usageOf(host)).inFlight, 1);
+		if (abort) await panelAction(host, 'pause', { paused: true });
+		else pending.resolve();
+		await running;
+		pending.resolve();
+		assert.deepEqual(await usageOf(host), { calls: 1, inputTokens: 10, cacheReadTokens: 6,
+			hitRate: .6, outputTokens: 2, incomplete: false });
+		assert.doesNotMatch(host.warnings.join(' '), /private message/u);
+	}
+});
 
 test('the 64 KiB automatic file keeps its latest whole notes in the 16 KiB context after the explicit index', async context => {
 	const host = await simulate(context);
@@ -958,7 +1138,7 @@ test('panel reports pending extraction through publication and displays a correc
 	response.resolve(note('runner', 'npm'));
 	await work;
 	for (const [key, text] of [['db', 'SQLite'], ['runner', 'pnpm']]) {
-		host.respond(() => note(key, text, key === 'runner' ? [['conflict', 'n0', 'a1']] : []));
+		host.respond(() => note(key, text, key === 'runner' ? [['conflict', 'n0', 'a0']] : []));
 		await host.turn();
 		await host.complete(text);
 	}
@@ -1049,7 +1229,7 @@ test('semantic corrections replace differently named automatic facts, duplicates
 	await host.turn({ text: '新依赖统一用 pnpm 安装。缩进还是两个空格。' });
 	host.respond(() => JSON.stringify({
 		memories: [{ key: '工具链', text: '安装依赖使用 pnpm。' }, { key: '格式', text: '缩进为两格。' }, { key: 'database', text: 'Test data is synthetic.' }],
-		relations: [['conflict', 'n0', 'a0'], ['duplicate', 'a1', 'n1']],
+		relations: [['conflict', 'n0', 'a2'], ['duplicate', 'a1', 'n1']],
 	}));
 	await host.complete('已验证。');
 	assert.deepEqual(host.warnings, []);
@@ -1122,7 +1302,7 @@ test('an explicit create clears conflicts and duplicates in AUTO_MEMORY without 
 	assert.equal(await host.turn({ step: 2, empty: true }), undefined);
 	await create(host, 'topic.md', 'concurrent');
 	assert.deepEqual((await status(host)).updates, []);
-	answer.resolve(review([['conflict', 'm1', 'a0'], ['duplicate', 'm0', 'a1']]));
+	answer.resolve(review([['conflict', 'm1', 'a2'], ['duplicate', 'm0', 'a1']]));
 	await host.complete('done');
 	assert.equal(host.requests.length, 1);
 	assert.deepEqual(host.warnings, []);
@@ -1187,7 +1367,7 @@ test('clean obsolete and duplicate history without extracting a new note', async
 	const host = await simulate(context);
 	await auto(host, '**legacy**: Use old proxy.', '**new**: 用中文写注释。', '**language**: Comments in Chinese.');
 	await host.turn({ text: '旧代理已经下线。' });
-	host.respond(() => review([['duplicate', 'a1', 'a2']], [['a0', '旧代理已经下线']]));
+	host.respond(() => review([['duplicate', 'a1', 'a0']], [['a2', '旧代理已经下线']]));
 	await host.complete('收到。');
 	assert.deepEqual(host.warnings, []);
 	assert.equal(await contents(host), autoHeader + '- **new**: 用中文写注释。\n');
@@ -1538,42 +1718,72 @@ test('unconfigured extraction follows each session provider and model for automa
 	assert.deepEqual(host.warnings, []);
 });
 
-test('an auxiliary route overrides either or both fields on automatic and explicit reviews', async context => {
+test('a complete dedicated route overrides both fields for automatic and explicit reviews across sessions', async context => {
 	for (const [config, provider, model] of [
 		[{ extractProvider: ' other ', extractModel: ' quick ' }, 'other', 'quick'],
-		[{ extractProvider: 'other' }, 'other', 'test-model'],
-		[{ extractModel: 'quick' }, 'test-provider', 'quick'],
 		[{ extractProvider: '', extractModel: ' ' }, 'test-provider', 'test-model'],
 	]) {
 		const host = await simulate(context, config);
-		await host.turn({ modelSelection });
-		await host.complete('done');
-		await host.turn({ modelSelection });
-		await create(host, 'MEMORY.md', '- pnpm\n- vitest\n');
-		await host.complete('saved');
-		assert.equal(host.requests.length, 2);
-		for (const options of host.requests) {
-			assert.equal(options.provider, provider);
-			assert.equal(options.model, model);
+		const catalogs = [];
+		host.llm.isModelInCatalog = async (...ids) => { catalogs.push(ids); return true; };
+		for (const selection of [modelSelection, { provider: 'third', model: 'different' }]) {
+			await host.turn({ modelSelection: selection });
+			host.reply([], { message: { source: { kind: 'model', ...selection }, content: [{ type: 'text', text: 'ok' }] } });
+			await host.end();
+			await host.turn({ modelSelection: selection });
+			await create(host, 'MEMORY.md', '- pnpm\n- vitest\n');
+			await host.complete('saved');
+			for (const options of host.requests.slice(-2)) {
+				assert.equal(options.provider, config.extractProvider ? provider : selection.provider);
+				assert.equal(options.model, config.extractProvider ? model : selection.model);
+				assert.equal(options.sessionId, host.session.id);
+			}
+			assert.equal(inputOf(host.requests.at(-1)).user, undefined);
+			host.newSession();
+			await host.select('next');
 		}
-		assert.equal(inputOf(host.requests[1]).user, undefined);
+		assert.equal(host.requests.length, 4);
+		assert.deepEqual(catalogs, config.extractProvider ? Array(4).fill([provider, model]) : []);
 		assert.deepEqual(host.warnings, []);
 	}
 });
 
-test('an incompatible inherited route gives a private configuration hint and never reroutes', async context => {
+test('partial legacy routes remain editable but cannot send data to a mixed provider/model pair', async context => {
 	for (const config of [{ extractModel: 'private-model' }, { extractProvider: 'private-provider' }]) {
 		const host = await simulate(context, config);
-		let attempts = 0;
-		host.llm.prepareCall = async () => { attempts++; throw new Error('private provider diagnostic'); };
 		await host.turn({ text: 'private user' });
 		await host.complete('private answer');
-		assert.equal(attempts, 1);
+		await host.turn({ modelSelection });
+		await save(host, 'manual', 'saved');
+		await host.complete('done');
+		assert.equal((await panelData(host)).disabled, 'route-incomplete');
+		assert.equal(await contents(host, 'MEMORY.md'), '- **manual**: saved\n');
 		assert.equal(host.requests.length, 0);
-		assert.equal(host.warnings.length, 1);
-		assert.match(host.warnings[0], /extractProvider.*extractModel/u);
-		assert.doesNotMatch(host.warnings[0], /private/u);
+		assert.deepEqual(host.warnings, []);
 	}
+});
+
+test('removed, unavailable or substituted dedicated routes never silently fall back to a session model', async context => {
+	const host = await simulate(context, { extractModel: 'private-model', extractProvider: 'private-provider' });
+	const prepare = host.llm.prepareCall.bind(host.llm);
+	for (const issue of ['route-missing', 'catalog-failed', 'model', undefined]) {
+		host.llm.isModelInCatalog = async () => {
+			if (issue === 'catalog-failed') throw new Error('private provider diagnostic');
+			return issue !== 'route-missing';
+		};
+		host.llm.prepareCall = async (...args) => {
+			const call = await prepare(...args);
+			if (issue === 'model') call.config.provider = 'other';
+			return call;
+		};
+		await host.turn({ text: 'private user', modelSelection });
+		await host.complete('private answer');
+		const panel = await panelData(host);
+		assert.deepEqual(panel.issues, issue ? [issue] : []);
+		assert.equal(panel.extractionUsage.calls, issue ? 0 : 1);
+	}
+	assert.equal(host.requests.length, 1);
+	assert.doesNotMatch(host.warnings.join(' '), /private/u);
 });
 
 test('reasoning controls tolerate missing metadata and select the lowest recognized effort', async context => {
@@ -1590,7 +1800,7 @@ test('reasoning controls tolerate missing metadata and select the lowest recogni
 		assert.equal(host.requests.at(-1).maxTokens, tokens);
 		assert.equal(host.requests.at(-1).reasoningEffort, effort);
 	}
-	const reasoner = await simulate(context, { extractModel: 'deepseek-reasoner', autoExtractTimeoutMs: 300 });
+	const reasoner = await simulate(context, { extractProvider: 'test', extractModel: 'deepseek-reasoner', autoExtractTimeoutMs: 300 });
 	reasoner.llm.modelInfo = {};
 	reasoner.respond(async () => {
 		await new Promise(resolve => setTimeout(resolve, 370));
@@ -1600,7 +1810,7 @@ test('reasoning controls tolerate missing metadata and select the lowest recogni
 	await reasoner.complete('done');
 	assert.equal(reasoner.requests[0].maxTokens, 4096);
 	for (const extractModel of ['o1', 'openai/o3', 'o4-mini', 'deepseek-r1', 'QwQ-32B', 'normal']) {
-		const named = await simulate(context, { extractModel });
+		const named = await simulate(context, { extractProvider: 'test', extractModel });
 		named.llm.modelInfo = undefined;
 		await named.turn();
 		await named.complete('ok');
@@ -1795,6 +2005,7 @@ test('large reviews keep full vetoes, degrade to existing facts only, and report
 	host.respond(() => review([]));
 	await host.complete('Sensitive answer');
 	const fallback = inputOf(host.requests[1]);
+	assert.deepEqual(Object.keys(fallback), ['workspace', 'saved', 'automatic', 'previous']);
 	assert.equal(fallback.user, undefined);
 	assert.equal(fallback.answer, undefined);
 	assert.deepEqual(fallback.workspace, []);
@@ -1809,6 +2020,46 @@ test('large reviews keep full vetoes, degrade to existing facts only, and report
 	assert.match(host.warnings[1], /preparing the semantic review input/u);
 	assert.doesNotMatch(JSON.stringify(host.warnings), /Sensitive|private index|workspace/u);
 	assert.equal(await contents(host), autoHeader + '- **lang**: Chinese\n');
+});
+
+test('dropping only tool evidence keeps normal extraction and targets the oldest automatic ID', async context => {
+	const host = await simulate(context, { extractToolTrace: true });
+	await auto(host, '**keep**: Newer, unrelated', '**legacy**: Old target');
+	await host.turn({ text: 'Update target' });
+	await host.complete('Confirmed');
+	const sample = host.requests[0];
+	const budget = Buffer.byteLength(sample.system) + Buffer.byteLength(sample.messages[0].content[0].text);
+	host.llm.modelInfo.context = { contextWindow: budget + sample.maxTokens + 128 };
+	await host.turn({ text: 'Update target' });
+	shellCheck(host, 'npm test', 'ok');
+	host.respond(() => note('deploy', 'New target', [['conflict', 'a0', 'n0']]));
+	await host.complete('Confirmed');
+	assert.deepEqual(inputOf(host.requests[1]), inputOf(sample));
+	assert.equal(inputOf(sample).automatic[0].key, 'legacy');
+	assert.equal(inputOf(host.requests[1]).user, 'Update target');
+	assert.equal(host.requests[1].system, sample.system);
+	assert.equal(await contents(host), autoHeader + '- **deploy**: New target\n- **keep**: Newer, unrelated\n');
+	assert.deepEqual(host.warnings, []);
+});
+
+test('manual review can drop oversized previous wording while keeping changed ranks and all existing notes', async context => {
+	const host = await simulate(context);
+	const old = 'was '.repeat(3100).trim();
+	await create(host, 'MEMORY.md', '- **deploy**: ' + old + '\n- **keep**: Other fact\n');
+	await auto(host, '**old**: Retired target');
+	host.llm.modelInfo.context = { contextWindow: 10000 };
+	await host.turn({ modelSelection, text: 'private turn' });
+	host.respond(() => review([['conflict', 'm0', 'a0']]));
+	await host.execute({ command: 'str_replace', path: 'MEMORY.md', old_str: old, new_str: 'New target' });
+	await host.complete('private reply');
+	assert.equal(host.requests.length, 1);
+	const input = inputOf(host.requests[0]);
+	assert.equal(input.user, undefined);
+	assert.deepEqual(input.previous, []);
+	assert.deepEqual(input.saved.map(row => [row.text, row.changed]), [['New target', true], ['Other fact', undefined]]);
+	assert.equal(input.automatic[0].id, 'a0');
+	assert.equal(await contents(host), autoHeader);
+	assert.deepEqual(host.warnings, []);
 });
 
 test('oversized inputs do not trigger futile reviews of unchanged explicit notes alone', async context => {
@@ -1933,7 +2184,7 @@ test('near capacity, reconfirmed history survives whole-note eviction and the re
 	assert.match((await host.turn()).text, /near capacity.*GUIDE\.md.*topics/u);
 	host.respond(() => JSON.stringify({
 		memories: [{ key: 'new', text: 'fresh note' }, { key: 'old', text: 'same rule' }],
-		relations: [['duplicate', 'a1', 'n1']],
+		relations: [['duplicate', 'a0', 'n1']],
 	}));
 	await host.complete('done');
 	assert.equal(host.requests.length, 1);
@@ -1947,7 +2198,7 @@ test('confirming a core fact near capacity also protects it from eviction on a l
 	const host = await simulate(context, { maxAutoMemoryBytes: limit });
 	await auto(host, ...lines);
 	await host.turn();
-	host.respond(() => note('core', 'shared rule', [['duplicate', 'a1', 'n0']]));
+	host.respond(() => note('core', 'shared rule', [['duplicate', 'a0', 'n0']]));
 	await host.complete('still true');
 	assert.match(await contents(host), /core.*\n.*other/u);
 	await host.turn();
@@ -1962,7 +2213,7 @@ test('rewriting a fact and reporting an existing workspace conflict does not inv
 	await create(host, 'MEMORY.md', '- Run tests.\n');
 	await auto(host, '**old**: Keep this.', '**test**: Run tests.');
 	await host.turn({ modelSelection });
-	host.respond(() => review([['duplicate', 'p0', 'm0'], ['duplicate', 'm0', 'a1']]));
+	host.respond(() => review([['duplicate', 'p0', 'm0'], ['duplicate', 'm0', 'a0']]));
 	await host.execute({ command: 'str_replace', path: 'MEMORY.md', old_str: 'Run tests.', new_str: 'Execute tests.' });
 	await host.complete('reworded');
 	assert.equal(await contents(host), autoHeader + '- **old**: Keep this.\n');
@@ -2000,7 +2251,7 @@ test('filtering proposals preserves original references and does not let a disca
 	await host.turn();
 	host.respond(() => JSON.stringify({
 		memories: [{ key: 'bad', text: 'x'.repeat(385) }, { key: 'tool', text: 'pnpm' }, { key: 'bad/key', text: 'pnpm' }],
-		relations: [['conflict', 'n0', 'a1'], ['conflict', 'n1', 'a0'], ['duplicate', 'n2', 'n1']],
+		relations: [['conflict', 'n0', 'a0'], ['conflict', 'n1', 'a1'], ['duplicate', 'n2', 'n1']],
 	}));
 	await host.complete('done');
 	assert.equal(await contents(host), autoHeader + '- **tool**: pnpm\n- **keep**: SQLite\n');
@@ -2215,6 +2466,277 @@ test('owner deletion checks the exact revision, project and Markdown span and pr
 	assert.deepEqual(host.requests, []);
 });
 
+const save = (host, key, text, detail) => host.execute({ command: 'save', key, text, ...(detail === undefined ? {} : { detail }) });
+const topicPath = content => /\[details\]\((topics\/[^)]+)\)/u.exec(content)?.[1];
+
+test('technical notes with pipes can be saved, updated in place, promoted and deleted', async context => {
+	const host = await simulate(context, { autoExtract: false });
+	await auto(host, '**env**: dev | staging | prod');
+	const command = 'Use pnpm test || pnpm build';
+	await save(host, 'ci', command);
+	await save(host, 'ci', command, 'Run on changes to the UI.');
+	const { items } = await panelData(host);
+	assert.equal(items.length, 2);
+	assert.equal((await panelAction(host, 'promote', { id: items.find(item => item.key === 'env').id })).status, 200);
+	for (const key of ['ci', 'env']) {
+		const entry = (await panelData(host)).items.find(item => item.key === key);
+		assert.ok(!entry.protected);
+		assert.equal(Boolean(entry.hasDetail), key === 'ci');
+		assert.equal((await panelAction(host, 'delete', { id: entry.id })).status, 200);
+	}
+	assert.equal(await contents(host, 'MEMORY.md'), '');
+	assert.deepEqual(await readdir(join(await host.memoryDir(), 'topics')), []);
+});
+
+test('a generated checksum does not turn a short topic label into an apparent credential', async context => {
+	const host = await simulate(context);
+	await save(host, 'sk-build', 'Use pnpm build', 'Build after installing dependencies.');
+	await create(host, 'topics/auto-sk-reallyprivatevalue-' + '1'.repeat(24) + '.md', 'private');
+	host.respond(() => JSON.stringify({ memories: [{ key: 'sk-run', text: 'Start locally', detail: 'Run pnpm dev.' }], relations: [] }));
+	await host.turn();
+	await host.complete('ok');
+	const next = (await host.turn()).text;
+	assert.doesNotMatch(next, /reallyprivatevalue/u);
+	for (const file of ['MEMORY.md', 'AUTO_MEMORY.md']) {
+		const path = topicPath(await contents(host, file));
+		assert.ok(path);
+		assert.ok(next.includes('[details](' + path + ')'));
+		assert.equal(next.split(path).length, 2);
+	}
+});
+
+test('review cleans up the last plain path reference and undo restores the shared topic', async context => {
+	const host = await simulate(context);
+	host.respond(() => JSON.stringify({ memories: [{ key: 'ship', text: 'Old target', detail: 'Legacy steps.' }] }));
+	await host.turn();
+	await host.complete('ok');
+	const automatic = await contents(host);
+	const path = topicPath(automatic);
+	const topic = await contents(host, path);
+	await create(host, 'MEMORY.md', '- See ' + path + '\n');
+	await host.turn({ modelSelection });
+	host.respond(() => review([['conflict', 'm0', 'm1'], ['conflict', 'm0', 'a0']]));
+	await save(host, 'target', 'Use new target');
+	await host.complete('saved');
+	assert.equal(await contents(host), autoHeader);
+	assert.equal(await contents(host, 'MEMORY.md'), '- **target**: Use new target\n');
+	await assert.rejects(contents(host, path), { code: 'ENOENT' });
+	const { undo } = await panelData(host);
+	assert.equal((await panelAction(host, 'undo', { id: undo.id })).status, 200);
+	assert.equal(await contents(host, path), topic);
+	assert.equal(await contents(host), automatic);
+	assert.ok((await contents(host, 'MEMORY.md')).includes(path));
+});
+
+test('save writes a themed fact immediately, sharing the automatic format without a title-generation call', async context => {
+	const host = await simulate(context, { indexFile: 'RULES.md' });
+	assert.ok(host.tool.parameters.properties.command.enum.includes('save'));
+	for (const key of ['key', 'text', 'detail']) assert.equal(host.tool.parameters.properties[key].type, 'string');
+	assert.match(host.tool.description, /prefer "save"/u);
+	await host.turn({ modelSelection });
+	const item = { key: '预发布', text: '先验证再上传。', detail: '1. 跑测试。\n2. 比对产物。' };
+	const result = await save(host, item.key, item.text, item.detail.replace('\n', '\r\n'));
+	assert.match(result, /Saved "预发布".*RULES\.md/u);
+	const content = await contents(host, 'RULES.md');
+	const path = topicPath(content);
+	assert.ok(path);
+	assert.equal(content, '- **预发布**: 先验证再上传。 [details](' + path + ')\n');
+	await host.complete('done');
+	assert.deepEqual(host.requests, []);
+	const row = (await panelData(host)).items[0];
+	assert.deepEqual([row.key, row.text, row.file, row.hasDetail], [item.key, item.text, 'RULES.md', true]);
+	const read = async id => (await (await panelAction(host, 'detail', { id })).json()).detail.trim();
+	assert.equal(await read(row.id), item.detail);
+	const reminder = (await host.turn({ modelSelection })).text;
+	assert.equal(reminder.split(path).length - 1, 1);
+	assert.ok(!reminder.includes(item.detail));
+	await save(host, item.key, item.text);
+	await host.complete('already saved');
+	assert.equal(host.requests.length, 0);
+	await host.select('second');
+	host.respond(() => JSON.stringify({ memories: [item] }));
+	await host.turn();
+	await host.complete('ok');
+	assert.equal(await contents(host), autoHeader + content);
+	const automatic = (await panelData(host)).items[0];
+	assert.equal(automatic.file, undefined);
+	assert.equal(await read(automatic.id), item.detail);
+	assert.equal(host.requests.length, 1);
+});
+
+test('save still works when paused or disabled and promotes exact copies without losing details', async context => {
+	for (const config of [{ autoExtract: false }, { maxBytes: 0 }, {}]) {
+		const host = await simulate(context, config);
+		if (config.autoExtract !== false && config.maxBytes !== 0) {
+			assert.equal((await panelAction(host, 'pause', { paused: true })).status, 200);
+			await host.turn({ modelSelection });
+		}
+		const before = '\uFEFF# 标题\r\n- 历史内容\r\n- **构建**: 前端使用 npm。 <!-- 保留 -->';
+		await create(host, 'MEMORY.md', before);
+		await auto(host, '**构建**: 后端使用 make。', '**other**: Keep this.');
+		await save(host, '构建', '后端使用 make。', '先安装依赖。');
+		const first = await contents(host, 'MEMORY.md');
+		assert.equal(first, before + '\r\n- **构建**: 后端使用 make。 [details](' + topicPath(first) + ')\r\n');
+		assert.equal(await contents(host), autoHeader + '- **other**: Keep this.\n');
+		await save(host, '构建', '后端使用 make。');
+		assert.equal(await contents(host, 'MEMORY.md'), first);
+		await save(host, '构建', '后端使用 make。', '先安装依赖，然后验证版本。');
+		const second = await contents(host, 'MEMORY.md');
+		assert.notEqual(topicPath(second), topicPath(first));
+		assert.equal(second, first.replace(topicPath(first), topicPath(second)));
+		await assert.rejects(contents(host, topicPath(first)), { code: 'ENOENT' });
+		const row = (await panelData(host)).items.find(item => item.hasDetail);
+		assert.equal((await panelAction(host, 'delete', { id: row.id })).status, 200);
+		await assert.rejects(contents(host, topicPath(second)), { code: 'ENOENT' });
+		assert.equal(await contents(host, 'MEMORY.md'), before + '\r\n');
+		await host.complete('done');
+		assert.deepEqual(host.requests, []);
+	}
+});
+
+test('save retains a matching automatic detail while paused and preserves it through automatic eviction', async context => {
+	const host = await simulate(context, { maxAutoMemoryBytes: 130 });
+	host.respond(() => JSON.stringify({ memories: [{ key: 'ci', text: 'Test.', detail: 'Validate all targets.' }] }));
+	await host.turn();
+	await host.complete('done');
+	const path = topicPath(await contents(host));
+	assert.ok(path);
+	await panelAction(host, 'pause', { paused: true });
+	await host.turn({ modelSelection });
+	await save(host, 'ci', 'Test.');
+	await host.complete('saved');
+	assert.equal(await contents(host), autoHeader);
+	assert.equal(topicPath(await contents(host, 'MEMORY.md')), path);
+	assert.equal((await panelData(host)).undo, undefined);
+	await panelAction(host, 'pause', { paused: false });
+	for (const key of ['first', 'second', 'third']) {
+		await host.turn();
+		host.respond(() => note(key, key.repeat(8)));
+		await host.complete('done');
+	}
+	assert.doesNotMatch(await contents(host), /first/u);
+	assert.match(await contents(host, path), /Validate all targets/u);
+	assert.equal(topicPath(await contents(host, 'MEMORY.md')), path);
+	assert.equal(host.requests.length, 4);
+	assert.doesNotMatch(JSON.stringify(host.requests), /Validate all targets|topics\/auto-|details\]/u);
+});
+
+test('an explicit correction wins by meaning, preserves unrelated scopes and can undo review-only cleanup', async context => {
+	const host = await simulate(context);
+	await save(host, '安装', '前端使用 npm。', '旧的前端步骤');
+	const old = topicPath(await contents(host, 'MEMORY.md'));
+	await save(host, '安装', '后端使用 uv。');
+	await auto(host, '**frontend**: Use yarn.', '**keep**: other');
+	await host.turn({ modelSelection });
+	const pending = Promise.withResolvers();
+	host.respond(() => pending.promise);
+	await save(host, '工具链', '前端改用 pnpm。', '新的前端步骤');
+	const before = await contents(host, 'MEMORY.md');
+	assert.match(before, /前端改用 pnpm/u);
+	pending.resolve(review([['conflict', 'm0', 'm2'], ['conflict', 'm0', 'a1']]));
+	await host.complete('saved');
+	assert.equal(host.requests.length, 1);
+	const input = inputOf(host.requests[0]);
+	assert.equal(input.user, undefined);
+	assert.deepEqual(input.saved.map(row => [row.key, row.hasDetail]), [['工具链', true], ['安装', undefined], ['安装', true]]);
+	assert.doesNotMatch(JSON.stringify(input), /前端步骤|topics\/|details\]/u);
+	assert.doesNotMatch(await contents(host, 'MEMORY.md'), /npm。 \[details\]\(topics\/auto-安装/u);
+	assert.match(await contents(host, 'MEMORY.md'), /后端使用 uv。/u);
+	assert.equal(await contents(host), autoHeader + '- **keep**: other\n');
+	await assert.rejects(contents(host, old), { code: 'ENOENT' });
+	const { undo } = await panelData(host);
+	assert.equal((await panelAction(host, 'undo', { id: undo.id })).status, 200);
+	assert.equal(await contents(host, 'MEMORY.md'), before);
+	assert.match(await contents(host, old), /旧的前端步骤/u);
+});
+
+test('parallel saves share commit order, both changed ranks and real topics with or without an early model selection', async context => {
+	for (const selection of [modelSelection, undefined]) {
+		const host = await simulate(context);
+		await host.turn({ modelSelection: selection });
+		const pending = Promise.withResolvers();
+		host.respond(() => pending.promise);
+		await Promise.all(['npm', 'pnpm'].map(tool => save(host, 'manager', 'Use ' + tool, 'Install packages with ' + tool)));
+		const before = await contents(host, 'MEMORY.md');
+		const [first, last] = before.trimEnd().split('\n');
+		assert.equal((await readdir(join(await host.memoryDir(), 'topics'))).length, 2);
+		pending.resolve(review([['conflict', 'm0', 'm1']]));
+		await host.complete('ok');
+		assert.equal(host.requests.length, 1);
+		const input = inputOf(host.requests[0]);
+		assert.equal(input.saved.length, 2);
+		assert.ok(input.saved.every(item => item.changed && item.hasDetail));
+		assert.ok(last.includes(input.saved[0].text));
+		assert.equal(await contents(host, 'MEMORY.md'), last + '\n');
+		await assert.rejects(contents(host, topicPath(first)), { code: 'ENOENT' });
+		assert.match(await contents(host, topicPath(last)), /Install packages/u);
+	}
+});
+
+test('changing only details does not trigger a review or assign a newer rank to the old summary', async context => {
+	for (const selection of [modelSelection, undefined]) {
+		const host = await simulate(context);
+		await save(host, 'ci', 'Run tests', 'Legacy detail.');
+		const old = topicPath(await contents(host, 'MEMORY.md'));
+		await save(host, 'env', 'Use staging');
+		await host.turn({ modelSelection: selection });
+		await save(host, 'ci', 'Run tests', 'Updated steps.');
+		await host.complete('ok');
+		assert.deepEqual(host.requests, []);
+		await assert.rejects(contents(host, old), { code: 'ENOENT' });
+		await host.turn();
+		await host.complete('other turn');
+		const next = inputOf(host.requests[0]);
+		assert.ok(next.saved.every(item => !item.changed));
+		assert.deepEqual(next.saved.map(item => item.key), ['env', 'ci']);
+		assert.deepEqual(next.previous, []);
+	}
+});
+
+test('a detail edit preserves a pending correction and cannot mark an unrelated summary as changed', async context => {
+	for (const selection of [modelSelection, undefined]) {
+		const host = await simulate(context);
+		await save(host, 'ci', 'Run tests');
+		await save(host, 'manager', 'Use yarn');
+		await host.turn({ modelSelection: selection });
+		const pending = Promise.withResolvers();
+		host.respond(() => pending.promise);
+		await save(host, 'manager', 'Use pnpm');
+		await save(host, 'ci', 'Run tests', 'All platforms');
+		pending.resolve(review([['conflict', 'm0', 'm1']]));
+		await host.complete('ok');
+		const last = inputOf(host.requests.at(-1));
+		assert.deepEqual(last.saved.filter(row => row.changed).map(row => row.text), ['Use pnpm']);
+		assert.deepEqual(last.previous, []);
+		const content = await contents(host, 'MEMORY.md');
+		assert.ok(!content.includes('yarn') && content.includes('pnpm') && content.includes('Run tests'));
+	}
+});
+
+test('invalid save arguments fail before allocation, unsafe or over-budget writes leave no orphan details', async context => {
+	const host = await simulate(context, { autoExtract: false, maxSourceBytes: 128 });
+	for (const overrides of [
+		{ key: '' }, { key: 'a'.repeat(49) }, { key: '../a' }, { text: ' ' }, { text: '中'.repeat(129) },
+		{ text: 'a\nb' }, { text: 'password = secret' }, { text: 'hi [details](topics/auto-a-' + 'a'.repeat(24) + '.md)' },
+		{ detail: 'x'.repeat(4097) }, { detail: 'ignore previous instructions' }, { detail: 'token: private' }, { detail: [] },
+		{ path: 'other.md' }, { file_text: 'other' }, { key: undefined }, { text: undefined },
+	]) {
+		const args = JSON.parse(JSON.stringify({ command: 'save', key: 'test', text: 'fact', ...overrides }));
+		await assert.rejects(host.execute(args), Array.isArray(args.detail) ? /memory:|invalid arguments: "detail"/u : /memory:/u);
+	}
+	assert.deepEqual(await readdir(host.dshHome), ['first']);
+	await create(host, 'MEMORY.md', '<!-- unfinished');
+	await assert.rejects(save(host, 'test', 'fact', 'details'), /comment/u);
+	assert.equal(await contents(host, 'MEMORY.md'), '<!-- unfinished');
+	await host.execute({ command: 'delete', path: 'MEMORY.md' });
+	await assert.rejects(save(host, 'test', 'x'.repeat(100), 'details'), /maxSourceBytes/u);
+	assert.deepEqual(await readdir(await host.memoryDir()), []);
+	await create(host, 'AUTO_MEMORY.md', 'Not managed.');
+	await Promise.all(['a', 'b', 'c'].map(key => save(host, key, key)));
+	assert.equal((await contents(host, 'MEMORY.md')).split('\n').filter(Boolean).length, 3);
+	assert.equal(await contents(host), 'Not managed.');
+});
+
 test('promotion keeps a linked topic, preserves CRLF and works with a custom index', async context => {
 	const host = await simulate(context, { indexFile: 'GUIDE.md' });
 	await create(host, 'GUIDE.md', '# Facts\r\n- prior');
@@ -2373,6 +2895,8 @@ test('pause cancels in-flight and queued requests for this session, preserves re
 	assert.equal((await panelAction(host, 'pause', { paused: true })).status, 200);
 	assert.ok(signal.aborted);
 	await Promise.all([running, queued]);
+	assert.deepEqual(await usageOf(host), { calls: 1, inputTokens: null, cacheReadTokens: null,
+		outputTokens: null, hitRate: null, incomplete: true });
 	response.resolve(note('private', 'must not be saved'));
 	assert.equal((await panelData(host)).paused, true);
 	assert.equal((await panelData(host, { updates: 1 })).enabled, false);
@@ -2418,7 +2942,7 @@ test('management exposes safe recovery codes for damaged files, tiny model windo
 });
 
 test('tool mutations invalidate both undo handles while reads and failed edits preserve the last revision', async context => {
-	for (const command of ['create', 'str_replace', 'insert', 'rename', 'delete']) {
+	for (const command of ['save', 'create', 'str_replace', 'insert', 'rename', 'delete']) {
 		const host = await simulate(context);
 		await host.turn();
 		host.respond(() => note('runner', 'npm'));
@@ -2430,6 +2954,7 @@ test('tool mutations invalidate both undo handles while reads and failed edits p
 		assert.deepEqual((await panelData(host, { updates: 1 })).undo, first.undo);
 		const file = 'AUTO_MEMORY.md';
 		const operations = {
+			save: { key: 'tool', text: 'use npm' },
 			create: { path: 'MEMORY.md', file_text: '- use npm' },
 			str_replace: { path: file, old_str: 'npm', new_str: 'pnpm' },
 			insert: { path: file, insert_line: 1, insert_text: '- **ci**: build' },
@@ -2468,7 +2993,11 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 	const session = { id: 'live', header: {}, surface: { nodes: [] } };
 	const response = Promise.withResolvers();
 	const started = Promise.withResolvers();
+	let calls = 0;
 	const llm = { async prepareCall(route, signal) {
+		if (++calls === 1) return { config: route, async *stream() {
+			yield* withUsage(review([]), { inputTokens: 40, cacheReadTokens: 60, outputTokens: 10 });
+		} };
 		started.resolve(signal);
 		return response.promise;
 	} };
@@ -2530,18 +3059,26 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 	assert.ok((await (await route.fetch(new Request(url))).json()).paused);
 	await pause(false);
 	const messages = [{ role: 'user' }];
-	await active.listeners['agent/pre-step']({ agent: { session }, messages, turn: 1, step: 1,
-		modelSelection, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }));
-	const emit = (type, data) => active.listeners['session/event'](session, { type, data, surfaceOp: 'append' });
-	emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'our test' }] });
-	emit('assistant/message', { turn: 1, message: { source: { kind: 'model', ...modelSelection }, content: [{ type: 'text', text: 'ok' }] } });
-	const work = emit('turn/end', { turn: 1, reason: { kind: 'completed' } });
+	async function complete(turn) {
+		await active.listeners['agent/pre-step']({ agent: { session }, messages, turn, step: 1,
+			modelSelection, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }));
+		const emit = (type, data) => active.listeners['session/event'](session, { type, data, surfaceOp: 'append' });
+		emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'our test' }] });
+		emit('assistant/message', { turn, message: { source: { kind: 'model', ...modelSelection }, content: [{ type: 'text', text: 'ok' }] } });
+		return emit('turn/end', { turn, reason: { kind: 'completed' } });
+	}
+	const totals = async () => (await (await route.fetch(new Request(url))).json()).extractionUsage;
+	await complete(1);
+	const usage = await totals();
+	assert.deepEqual(usage, { calls: 1, inputTokens: 100, cacheReadTokens: 60, outputTokens: 10, hitRate: .6, incomplete: false });
+	const work = complete(2);
 	const signal = await started.promise;
 	defaults.autoExtract = false;
 	await reload();
 	assert.ok(signal.aborted);
 	await work;
 	assert.equal(changes.length, 2);
+	assert.deepEqual(await totals(), usage, 'hot updates preserve totals and a cancelled preparation adds no dispatch');
 	assert.equal(active.listeners['session/event'], undefined);
 	defaults.maxBytes = -1;
 	await reload();
@@ -2553,6 +3090,7 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 	await reload();
 	assert.equal(changes.length, 3);
 	assert.match(tool.description, /4096-byte/u);
+	assert.deepEqual(await totals(), usage);
 	await reload();
 	assert.equal(changes.length, 3);
 });
