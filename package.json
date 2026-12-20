@@ -3,6 +3,9 @@
   "version": "0.5.0",
   "description": "Private project memory for DeepSeek Harness. Extract notes, resolve duplicates and conflicts by meaning, and review updates in chat.",
   "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
@@ -47,6 +50,7 @@
   },
   "homepage": "https://github.com/ThereWasAYang/dsh-project-automemory#readme",
   "engines": {
+    "node": ">=24",
     "dsh": "^0.2.1-rc.5 || ^0.3.0-rc.2"
   },
   "peerDependencies": {

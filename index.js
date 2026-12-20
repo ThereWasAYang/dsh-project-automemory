@@ -3,8 +3,8 @@
  *
  * Every project gets one private memory directory under the harness home:
  * `$DSH_HOME/projects/<project-slug>/memory`. The first step of every
- * conversation in that project loads the directory's Markdown files into a
- * durable `<system-reminder>` message. Completed turns can also produce
+ * conversation in that project loads top-level Markdown and available topic
+ * paths into a durable `<system-reminder>` message. Completed turns can produce
  * automatic notes alongside files maintained with the `memory` tool.
  * Memory stays outside the project directory, so project-specific
  * knowledge no longer has to be mixed into the user-global `~/.dsh/AGENTS.md`
@@ -21,11 +21,11 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { dshHomeDisplay, resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import z from '@deepseek-ai/schemastery';
 import { createMemoryTool } from './lib/tool.js';
-import { findProjectRoot, memoryDirectoryDisplay, resolveProjectLocation } from './lib/paths.js';
+import { findProjectRoot, memoryDirectoryDisplay, memoryPathParts, resolveProjectLocation } from './lib/paths.js';
 import { renderMemoryContext } from './lib/render.js';
 import { loadMemorySnapshot, memoryDigest } from './lib/store.js';
 import { installAutoExtraction } from './lib/extract.js';
-import { MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
+import { CAPACITY_THRESHOLD, MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
 import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -35,35 +35,33 @@ export const name = 'project-memory';
 export const inject = ['tools', 'workingDirectory'];
 
 const DEFAULT_EXTRACT_TIMEOUT_MS = 20000;
-const DEFAULT_AUTO_MEMORY_BYTES = 6144;
+const DEFAULT_AUTO_MEMORY_BYTES = 64 * 1024;
 const DEFAULT_RECENT_COUNT = 5;
+const MAX_TIMEOUT_MS = 2147483647;
+const DEFAULT_MAX_BYTES = 16384;
+const DEFAULT_MAX_SOURCE_BYTES = 262144;
+const DEFAULT_PROJECT_ROOT_MARKERS = ['.git'];
+const DEFAULT_INDEX_FILE = 'MEMORY.md';
+
+const byteBudget = (min, value) => z.number().min(min).max(Number.MAX_SAFE_INTEGER).step(1).default(value);
 
 /** Schemastery validation for the row's configuration. */
 export const Config = z.object({
-  maxBytes: z.number().default(16384),
-  maxSourceBytes: z.number().default(262144),
-  projectRootMarkers: z.array(z.string()).default(['.git']),
-  indexFile: z.string().default('MEMORY.md'),
+  maxBytes: byteBudget(0, DEFAULT_MAX_BYTES),
+  maxSourceBytes: byteBudget(1, DEFAULT_MAX_SOURCE_BYTES),
+  projectRootMarkers: z.array(z.string()).default(DEFAULT_PROJECT_ROOT_MARKERS),
+  indexFile: z.string().default(DEFAULT_INDEX_FILE),
   autoExtract: z.boolean().default(true),
-  autoExtractTimeoutMs: z.number().default(DEFAULT_EXTRACT_TIMEOUT_MS),
-  maxAutoMemoryBytes: z.number().default(DEFAULT_AUTO_MEMORY_BYTES),
+  extractProvider: z.string().default(''),
+  extractModel: z.string().default(''),
+  extractToolTrace: z.boolean().default(false),
+  autoExtractTimeoutMs: z.number().min(1).max(MAX_TIMEOUT_MS).step(1).default(DEFAULT_EXTRACT_TIMEOUT_MS),
+  maxAutoMemoryBytes: byteBudget(1, DEFAULT_AUTO_MEMORY_BYTES),
   recentMemoryCount: z.number().min(1).max(MAX_RECENT_COUNT).step(1).default(DEFAULT_RECENT_COUNT),
 });
 
 /** Source `kind` of the durable project-memory reminder message. */
 const SOURCE_KIND = 'project-memory';
-
-/** Default byte budget for the complete rendered memory context. */
-const DEFAULT_MAX_BYTES = 16384;
-
-/** Default cap on one memory source file. */
-const DEFAULT_MAX_SOURCE_BYTES = 262144;
-
-/** Default directory names that mark a project root. */
-const DEFAULT_PROJECT_ROOT_MARKERS = ['.git'];
-
-/** Default file loaded first from the memory directory. */
-const DEFAULT_INDEX_FILE = 'MEMORY.md';
 
 /**
  * Normalize and validate the row configuration, resolve the process harness home.
@@ -72,19 +70,30 @@ const DEFAULT_INDEX_FILE = 'MEMORY.md';
  */
 function resolveRuntimeConfig(rowConfig) {
   const maxBytes = rowConfig?.maxBytes ?? DEFAULT_MAX_BYTES;
-  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
-    throw new TypeError('project-memory: maxBytes must be a non-negative finite number');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new TypeError('project-memory: maxBytes must be a non-negative safe integer');
   }
   const maxSourceBytes = rowConfig?.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
-  if (!Number.isFinite(maxSourceBytes) || maxSourceBytes <= 0) {
-    throw new TypeError('project-memory: maxSourceBytes must be a positive finite number');
+  if (!Number.isSafeInteger(maxSourceBytes) || maxSourceBytes <= 0) {
+    throw new TypeError('project-memory: maxSourceBytes must be a positive safe integer');
   }
   const autoExtract = rowConfig?.autoExtract ?? true;
   if (typeof autoExtract !== 'boolean') {
     throw new TypeError('project-memory: autoExtract must be a boolean');
   }
+  const extractToolTrace = rowConfig?.extractToolTrace ?? false;
+  if (typeof extractToolTrace !== 'boolean') {
+    throw new TypeError('project-memory: extractToolTrace must be a boolean');
+  }
+  function routeField(name) {
+    const value = rowConfig?.[name] ?? '';
+    if (typeof value !== 'string' || /\p{Cc}/u.test(value)) throw new TypeError(`project-memory: ${name} must be a string without control characters`);
+    return value.trim();
+  }
+  const extractProvider = routeField('extractProvider');
+  const extractModel = routeField('extractModel');
   const autoExtractTimeoutMs = rowConfig?.autoExtractTimeoutMs ?? DEFAULT_EXTRACT_TIMEOUT_MS;
-  if (!Number.isSafeInteger(autoExtractTimeoutMs) || autoExtractTimeoutMs < 1 || autoExtractTimeoutMs > 2147483647) {
+  if (!Number.isSafeInteger(autoExtractTimeoutMs) || autoExtractTimeoutMs < 1 || autoExtractTimeoutMs > MAX_TIMEOUT_MS) {
     throw new TypeError('project-memory: autoExtractTimeoutMs must be an integer from 1 to 2147483647');
   }
   const maxAutoMemoryBytes = rowConfig?.maxAutoMemoryBytes ?? DEFAULT_AUTO_MEMORY_BYTES;
@@ -103,12 +112,16 @@ function resolveRuntimeConfig(rowConfig) {
   if (typeof indexFile !== 'string' || indexFile.length === 0 || indexFile === '.' || indexFile === '..' || /[\\/]/.test(indexFile)) {
     throw new TypeError('project-memory: indexFile must be a plain file name inside the memory directory');
   }
+  memoryPathParts(indexFile);
   const dshHome = resolveDshHome();
-  const autoMemoryLimit = Math.min(maxAutoMemoryBytes, Math.floor(maxSourceBytes));
+  const autoMemoryLimit = Math.min(maxAutoMemoryBytes, maxSourceBytes);
   return {
     maxBytes,
     maxSourceBytes,
     autoExtract: autoExtract && maxBytes > 0 && autoMemoryLimit >= MIN_AUTO_MEMORY_BYTES,
+    extractProvider,
+    extractModel,
+    extractToolTrace,
     autoExtractTimeoutMs,
     maxAutoMemoryBytes: autoMemoryLimit,
     recentMemoryCount,
@@ -133,7 +146,7 @@ function visibleMemorySource(session) {
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const event = session.eventAt(nodes[index]);
     if (event?.type !== 'user/message') continue;
-    const source = event.data.source;
+    const source = event.data?.source;
     if (source?.kind === SOURCE_KIND) return source;
   }
   return undefined;
@@ -155,17 +168,19 @@ async function composeMemoryMessage(config, states, session, location, signal, o
   const visible = visibleMemorySource(session);
   const sameDirectory = visible?.memoryDirectory === displayPath;
   const cached = states.get(session);
-  const canReuse = sameDirectory && cached?.memoryDir === location.memoryDir && cached.digest === visible.digest;
-  const snapshot = await loadMemorySnapshot({
+  const canReuse = sameDirectory && cached && cached.memoryDir === location.memoryDir && cached.digest === visible.digest;
+  const snapshot = location.memoryDir ? await loadMemorySnapshot({
     memoryDir: location.memoryDir,
+    createDirectory: false,
     indexFile: config.indexFile,
     maxSourceBytes: config.maxSourceBytes,
     previousFingerprint: canReuse ? cached.fingerprint : undefined,
-  });
+    signal,
+  }) : { files: [] };
   signal?.throwIfAborted();
   if (snapshot === undefined) return undefined;
-  observeIndex?.(location.memoryDir, snapshot.files.find(file => file.name === config.indexFile)?.content);
-  const digest = memoryDigest(snapshot.files);
+  if (location.memoryDir) observeIndex?.(location.memoryDir, snapshot.files.find(file => file.name === snapshot.indexName)?.content);
+  const digest = memoryDigest(snapshot.files, snapshot.topics);
   states.set(session, {
     memoryDir: location.memoryDir,
     digest,
@@ -174,10 +189,13 @@ async function composeMemoryMessage(config, states, session, location, signal, o
   if (sameDirectory && digest === visible.digest) return undefined;
   const rendered = renderMemoryContext({
     files: snapshot.files,
+    topics: snapshot.topics,
+    autoName: snapshot.autoBytes ? snapshot.autoName : undefined,
     displayPath,
     indexFile: config.indexFile,
     maxBytes: config.maxBytes,
     autoExtract: config.autoExtract,
+    nearCapacity: config.autoExtract && snapshot.autoBytes >= config.maxAutoMemoryBytes * CAPACITY_THRESHOLD,
     changed: visible !== undefined,
     switched: visible !== undefined && !sameDirectory,
   });
@@ -220,7 +238,7 @@ export function apply(ctx, rowConfig) {
       const cwd = ctx.workingDirectory.get(session);
       const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
       signal.throwIfAborted();
-      const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot });
+      const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot, create: false, preview: true });
       const message = await composeMemoryMessage(config, sessionStates, session, location, signal, extraction?.observeIndex);
       signal.throwIfAborted();
       extraction?.begin(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir }, modelSelection);

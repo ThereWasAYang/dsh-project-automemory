@@ -4,4 +4,7 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+tmp/
 loc_docs/
+
+AGENTS.md

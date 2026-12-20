@@ -23,6 +23,8 @@ import {
 	sha1Hex,
 } from '../lib/paths.js';
 import * as store from '../lib/store.js';
+import { AUTO_FILE, HEADER, bullet } from '../lib/auto-memory.js';
+import { makeTopic } from '../lib/topics.js';
 import {
 	SYSTEM_REMINDER_CLOSE,
 	SYSTEM_REMINDER_OPEN,
@@ -275,6 +277,17 @@ test('resolveMemoryPath rejects traversal, NUL bytes and non-strings', () => {
 	assert.throws(() => resolveMemoryPath(base, {}), /memory: .*string/u);
 });
 
+test('Windows blocks device names, alternate streams, invalid characters and reserved suffixes', {
+	skip: process.platform !== 'win32',
+}, () => {
+	const base = join(tmpdir(), 'memory');
+	for (const name of ['cOn.md', 'PRN', 'aux.md', 'NUL .txt', 'COM1', 'com9.log', 'lpt3', 'LPT¹.md',
+		'foo.', 'foo ', 'x<y', '>', 'name"', '|', 'x?y', '*', 'x\u001f.md', 'foo:bar']) {
+		assert.throws(() => resolveMemoryPath(base, 'topic/' + name + '/test.md'), /reserved/u, name);
+	}
+	assert.equal(resolveMemoryPath(base, 'com10.md'), join(base, 'com10.md'));
+});
+
 // ---------------------------------------------------------------------------
 // lib/store.js: snapshot loading
 // ---------------------------------------------------------------------------
@@ -297,6 +310,36 @@ test('loadMemorySnapshot loads the index first and then marks files alphabetical
 	assert.equal(snapshot.files[0].content, 'index body');
 	assert.equal(snapshot.memoryDir, memoryDir);
 	assert.match(snapshot.fingerprint, /^[0-9a-f]{40}$/u);
+});
+
+test('explicit Markdown precedes automatic memory and a header alone never enters the prompt', async context => {
+	const memoryDir = await makeTempDir(context);
+	const header = '<!-- dsh-project-automemory:v1 -->\r\n';
+	const auto = join(memoryDir, 'AUTO_MEMORY.md');
+	await writeFile(auto, header);
+	const empty = await store.loadMemorySnapshot({ memoryDir });
+	assert.deepEqual(empty.files, []);
+	assert.match(renderMemoryContext({ files: empty.files }).text, /No project memory was loaded/u);
+	await writeFile(join(memoryDir, 'architecture.md'), 'explicit');
+	await writeFile(join(memoryDir, 'index.md'), 'index');
+	await writeFile(join(memoryDir, 'zzz.MD'), 'explicit');
+	await writeFile(auto, header + '- **runner**: ' + 'x'.repeat(300) + '\r\n');
+	const snapshot = await store.loadMemorySnapshot({ memoryDir, indexFile: 'index.md' });
+	assert.deepEqual(snapshot.files.map(file => file.name), ['index.md', 'architecture.md', 'zzz.MD', 'AUTO_MEMORY.md']);
+	const rendered = renderMemoryContext({ files: snapshot.files, maxBytes: 570, indexFile: 'index.md' });
+	assert.deepEqual(rendered.omittedFiles, ['AUTO_MEMORY.md']);
+});
+
+test('reminder escaping covers mixed case, whitespace, names and omission diagnostics', () => {
+	const closing = '</SyStEm-REMINDER \t>';
+	assert.equal(escapeSystemReminder(closing), '<\\/SyStEm-REMINDER \t>');
+	assert.equal(escapeSystemReminder('</system-reminder-other>'), '</system-reminder-other>');
+	for (const maxBytes of [580, 16384]) {
+		const files = [{ name: 'one.md', content: closing }, { name: closing, content: 'x'.repeat(2000) }];
+		const { text } = renderMemoryContext({ files, displayPath: closing, indexFile: closing, maxBytes });
+		assert.deepEqual(text.match(/<\/system-reminder\s*>/giu), ['</system-reminder>']);
+		assert.ok(Buffer.byteLength(text) <= maxBytes);
+	}
 });
 
 test('loadMemorySnapshot ignores directories and symlinks', async (context) => {
@@ -578,6 +621,36 @@ test('store operations refuse to follow symbolic links out of the memory directo
 // ---------------------------------------------------------------------------
 
 const DISPLAY_PATH = '~/.dsh/projects/-Users-someone-project/memory';
+
+test('the topic catalog cannot displace an explicit file or exceed its allotted share', () => {
+	const topics = { paths: Array.from({ length: 300 }, (_, i) => 'topics/发布流程-' + i + '.md') };
+	for (const maxBytes of [2048, 16384, 32768]) {
+		const content = 'x'.repeat(maxBytes - 610) + '\nlast explicit item';
+		const files = [{ name: 'MEMORY.md', content }, { name: AUTO_FILE, content: HEADER + bullet('ci', 'x'.repeat(350)) }];
+		const rendered = renderMemoryContext({ files, autoName: AUTO_FILE, topics, maxBytes });
+		assert.ok(Buffer.byteLength(rendered.text) <= maxBytes);
+		assert.ok(rendered.text.includes(content));
+		assert.ok(!rendered.truncatedFiles.includes('MEMORY.md'));
+		const catalog = renderMemoryContext({ topics, maxBytes });
+		const listing = catalog.text.match(/Topic files[\s\S]+More topics available via memory search\./u)?.[0];
+		assert.ok(listing?.includes('topics/发布流程-0.md'));
+		assert.ok(Buffer.byteLength(listing) <= Math.min(2048, maxBytes / 8));
+	}
+});
+
+test('the first managed automatic note and its topic link are always kept or omitted together', () => {
+	const first = bullet('deploy', '发布'.repeat(60), makeTopic('deploy', 'steps').path);
+	const files = [{ name: AUTO_FILE, content: HEADER + first + bullet('ci', 'x'.repeat(300)) }];
+	for (let maxBytes = 450; maxBytes < 1350; maxBytes += 7) {
+		const rendered = renderMemoryContext({ files, autoName: AUTO_FILE, maxBytes });
+		assert.ok(Buffer.byteLength(rendered.text) <= maxBytes);
+		if (rendered.includedFiles.length) assert.ok(rendered.text.includes(first));
+		else {
+			assert.deepEqual(rendered.omittedFiles, [AUTO_FILE]);
+			assert.doesNotMatch(rendered.text, /deploy|发布|\[details\]/u);
+		}
+	}
+});
 
 test('renderMemoryContext renders the empty-state notice', () => {
 	const rendered = renderMemoryContext({ files: [], displayPath: DISPLAY_PATH, maxBytes: 4096 });
