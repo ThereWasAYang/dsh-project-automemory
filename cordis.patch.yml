@@ -7,21 +7,26 @@
     - id: project-memory
       name: 'dsh-project-automemory'
       config:
+        # Compatibility switch. 0 disables loading, any positive value preloads up to 256 entries.
         maxBytes: 16384
         maxSourceBytes: 262144
         projectRootMarkers:
           - .git
+        # Legacy index filename for migration. The unified index is always MEMORY.md.
         indexFile: MEMORY.md
-        # Background extraction and semantic review, including explicit index edits.
+        # Background extraction and semantic checks before saving.
         # Set to false to disable all auxiliary model calls.
         autoExtract: true
         # Leave both empty to follow each session, or choose a listed pair.
         # A partial pair suspends extraction until corrected.
         extractProvider: ''
         extractModel: ''
-        # Opt in to a filtered, bounded summary of validation commands.
-        extractToolTrace: false
+        # UTF-8 bytes per turn. Raising either limit may increase token usage and latency.
+        # Oversized user input skips extraction. An oversized reply is omitted in full.
+        maxExtractUserBytes: 4096
+        maxExtractAnswerBytes: 4096
         autoExtractTimeoutMs: 20000
+        # Accepted for v0.7 profiles only. No separate automatic store in v0.8.
         maxAutoMemoryBytes: 65536
         # Default for the Session panel. Readers can override it locally.
         recentMemoryCount: 5

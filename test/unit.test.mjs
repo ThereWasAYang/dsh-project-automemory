@@ -22,15 +22,15 @@ import {
 	resolveProjectLocation,
 	sha1Hex,
 } from '../lib/paths.js';
-import * as store from '../lib/store.js';
-import { AUTO_FILE, HEADER, bullet } from '../lib/auto-memory.js';
-import { makeTopic } from '../lib/topics.js';
+import * as store from '../fixtures/v07/store.js';
+import { AUTO_FILE, HEADER, bullet } from '../fixtures/v07/auto-memory.js';
+import { makeTopic } from '../fixtures/v07/topics.js';
 import {
 	SYSTEM_REMINDER_CLOSE,
 	SYSTEM_REMINDER_OPEN,
 	escapeSystemReminder,
 	renderMemoryContext,
-} from '../lib/render.js';
+} from '../fixtures/v07/render.js';
 
 /** A directory junction also exercises the link checks on Windows without Developer Mode. */
 async function makeTestLink(file, destination) {
@@ -119,7 +119,7 @@ test('encodeProjectSlug throws TypeError on non-string or blank input', () => {
 
 // Windows runners may expose TEMP as RUNNER~1. Keep passing that spelling
 // to the code under test, but require the actual on-disk project identity.
-const expectedProjectPath = async path => process.platform === 'win32' ? realpath(path) : path;
+const expectedProjectPath = async path => ['win32', 'darwin'].includes(process.platform) ? realpath(path) : path;
 
 test('findProjectRoot walks up to the nearest marker directory', async (context) => {
 	const root = await makeTempDir(context);
@@ -295,7 +295,7 @@ test('Windows blocks device names, alternate streams, invalid characters and res
 });
 
 // ---------------------------------------------------------------------------
-// lib/store.js: snapshot loading
+// v0.7 fixture store: snapshot loading
 // ---------------------------------------------------------------------------
 
 test('loadMemorySnapshot loads the index first and then marks files alphabetically', async (context) => {
@@ -421,7 +421,7 @@ test('memoryDigest hashes the ordered name/content pairs', () => {
 });
 
 // ---------------------------------------------------------------------------
-// lib/store.js: create / read / list
+// v0.7 fixture store: create / read / list
 // ---------------------------------------------------------------------------
 
 test('createMemoryFile and readMemoryEntry round-trip files and directories', async (context) => {
@@ -482,7 +482,7 @@ test('readMemoryEntry reports missing paths with a recoverable hint', async (con
 });
 
 // ---------------------------------------------------------------------------
-// lib/store.js: replace
+// v0.7 fixture store: replace
 // ---------------------------------------------------------------------------
 
 test('replaceInMemoryFile replaces exactly one unique match', async (context) => {
@@ -516,7 +516,7 @@ test('replaceInMemoryFile rejects absent matches, empty oldStr and missing files
 });
 
 // ---------------------------------------------------------------------------
-// lib/store.js: insert
+// v0.7 fixture store: insert
 // ---------------------------------------------------------------------------
 
 test('insertInMemoryFile inserts at the start, middle and end', async (context) => {
@@ -557,7 +557,7 @@ test('insertInMemoryFile rejects out-of-range lines and missing files', async (c
 });
 
 // ---------------------------------------------------------------------------
-// lib/store.js: delete and rename
+// v0.7 fixture store: delete and rename
 // ---------------------------------------------------------------------------
 
 test('deleteMemoryFile deletes files and rejects directories and missing paths', async (context) => {
@@ -623,7 +623,7 @@ test('store operations refuse to follow symbolic links out of the memory directo
 });
 
 // ---------------------------------------------------------------------------
-// lib/render.js
+// v0.7 fixture renderer
 // ---------------------------------------------------------------------------
 
 const DISPLAY_PATH = '~/.dsh/projects/-Users-someone-project/memory';

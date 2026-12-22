@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { indexNotes, removeNotes } from '../lib/memory-index.js';
-import { saveNote } from '../lib/save.js';
-import { insertInMemoryFile } from '../lib/store.js';
+import { insertInMemoryFile } from '../fixtures/v07/store.js';
 
 const file = 'MEMORY.md';
 const notes = text => indexNotes(text, file).reverse();
@@ -116,11 +115,10 @@ test('pipes in ordinary list items do not protect them as tables or expose sensi
 	assert.equal(notes('- **ci**: token=private' + link('sk-build')).length, 0);
 });
 
-test('manual edits and save hand off exact revisions in order while the directory lock is still held', async context => {
+test('concurrent handwritten edits hand off exact revisions in order while the directory lock is still held', async context => {
 	const dir = await mkdtemp(join(tmpdir(), 'dsh-order-'));
 	context.after(() => rm(dir, { recursive: true, force: true }));
 	const path = join(dir, file);
-	const config = { indexFile: file, maxSourceBytes: 4096, maxAutoMemoryBytes: 4096 };
 	await writeFile(path, '- old\n');
 	const observed = [];
 	async function observe(edit, name) {
@@ -132,7 +130,7 @@ test('manual edits and save hand off exact revisions in order while the director
 	}
 	await Promise.all([
 		insertInMemoryFile(dir, file, 0, '- manual', observe),
-		saveNote(dir, config, { key: 'ci', text: 'Run tests' }, undefined, observe),
+		insertInMemoryFile(dir, file, 0, '- second', observe),
 	]);
 	assert.equal(observed.length, 2);
 	assert.equal(observed[0].before, '- old\n');

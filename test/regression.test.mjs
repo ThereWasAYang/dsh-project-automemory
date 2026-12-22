@@ -7,14 +7,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { library } from '../lib/library.js';
 import { MAX_UNDO_BYTES, createActivity } from '../lib/activity.js';
-import { AUTO_FILE, HEADER, bullet, readAutoMemory } from '../lib/auto-memory.js';
+import { AUTO_FILE, HEADER, bullet } from '../fixtures/v07/auto-memory.js';
 import { publishText, withDirectoryLock } from '../lib/filesystem.js';
-import { writeChanges } from '../lib/memory-write.js';
+import { writeChanges } from '../fixtures/v07/memory-write.js';
 import { encodeProjectSlug, matchesMemoryFile, resolveProjectLocation, sha1Hex } from '../lib/paths.js';
-import { searchMemory } from '../lib/search.js';
-import * as store from '../lib/store.js';
-import { makeTopic, publishTopics } from '../lib/topics.js';
+import { searchMemory } from '../fixtures/v07/search.js';
+import * as store from '../fixtures/v07/store.js';
+import { makeTopic, publishTopics } from '../fixtures/v07/topics.js';
 
 async function temp(context) {
 	const dir = await mkdtemp(join(tmpdir(), 'dsh-regression-'));
@@ -297,6 +298,30 @@ test('Windows retries a busy link without relaxing exclusive creation', { skip: 
 	assert.deepEqual(await readdir(dir), []);
 });
 
+test('Windows retries denied hard links before falling back to exclusive writes', async context => {
+	const dir = await temp(context);
+	const path = join(dir, 'published.md');
+	const { link, open } = fs;
+	let attempts = 0, directWrites = 0;
+	await withFilesystemMocks(context, {
+		link: async (...args) => {
+			const code = ['EACCES', 'EPERM'][attempts++];
+			if (code) throw Object.assign(new Error('transient'), { code });
+			return link(...args);
+		},
+		open: async (file, ...args) => {
+			if (file === path) directWrites++;
+			return open(file, ...args);
+		},
+	}, async () => {
+		await publishText(path, '完整', { exclusive: true, durable: true });
+	});
+	assert.equal(attempts, process.platform === 'win32' ? 3 : 1);
+	assert.equal(directWrites, process.platform === 'win32' ? 0 : 1);
+	assert.equal(await readFile(path, 'utf8'), '完整');
+	assert.deepEqual(await readdir(dir), ['published.md']);
+});
+
 test('staging cleanup cannot reverse a publication or obscure the original failure', async context => {
 	const dir = await temp(context);
 	const file = join(dir, 'notes.md');
@@ -564,7 +589,7 @@ test('Windows retries transient lock creation failures without replaying a mutat
 test('separate plugin processes share the same writer lock', async (context) => {
 	const dir = await temp(context);
 	await store.createMemoryFile(dir, 'notes.md', '');
-	const url = new URL('../lib/store.js', import.meta.url).href;
+	const url = new URL('../fixtures/v07/store.js', import.meta.url).href;
 	const script = [
 		'import { insertInMemoryFile } from ' + JSON.stringify(url) + ';',
 		'for (let i=0; i<8; i++) await insertInMemoryFile(process.argv[1], "notes.md", 0, process.argv[2]+i);',
@@ -577,22 +602,26 @@ test('separate plugin processes share the same writer lock', async (context) => 
 	assert.deepEqual((await readFile(join(dir, 'notes.md'), 'utf8')).split('\n').sort(), expected);
 });
 
-test('automatic notes from separate processes merge even when all requests started with an empty file', async (context) => {
+test('separate processes merge independent proposals and deduplicate common facts under one project lock', async (context) => {
 	const dir = await temp(context);
-	const url = new URL('../lib/auto-memory.js', import.meta.url).href;
+	const url = new URL('../lib/', import.meta.url).href;
 	const script = [
-		'import { mergeAutoMemory } from ' + JSON.stringify(url) + ';',
-		'const before = { notes: new Map() };',
+		'const base = ' + JSON.stringify(url) + ';',
+		'const { withProject } = await import(new URL("transactions.js",base));',
+		'const { readLocked } = await import(new URL("library.js",base));',
+		'const { sourceOf, applyProposals } = await import(new URL("decisions.js",base));',
 		'const key = process.argv[2];',
-		'const notes = new Map([[key, "fact " + key], ["common", "shared fact"]]);',
-		'await mergeAutoMemory(process.argv[1], 2048, before, notes, new AbortController().signal);',
+		'const notes = [key, "common"].map(k => ({note:{key:k,type:"project",text:"fact "+k}}));',
+		'await withProject({projectDir:process.argv[1]},null,async root =>',
+		'  applyProposals(root,await readLocked(root,{maxSourceBytes:8192}),notes,sourceOf(key,1,[],root)));',
 	].join('\n');
 	const writers = ['alpha', 'beta', 'gamma'];
 	await Promise.all(writers.map(writer => promisify(execFile)(process.execPath, [
 		'--input-type=module', '-e', script, dir, writer,
 	])));
-	const { notes } = await readAutoMemory(dir, 2048);
-	assert.deepEqual(notes, new Map([['common', 'shared fact'], ...writers.map(key => [key, 'fact ' + key])]));
+	const { items } = await library({ projectDir:dir },{maxSourceBytes:8192});
+	assert.equal(items.length,4);
+	assert.deepEqual(items.map(item=>item.key).sort(),[...writers,'common'].sort());
 });
 
 test('a writer can recover after another process exits while holding a lock', async (context) => {
@@ -699,14 +728,18 @@ test('shortened slugs are stable and older long identities remain reachable', as
 	assert.deepEqual(await resolveProjectLocation({ dshHome, projectRoot, create: false }), project);
 });
 
-test('path spelling follows the actual filesystem and reuses Windows legacy identities', async (context) => {
+test('path spelling follows the actual volume, including case-sensitive volumes', async (context) => {
 	const dshHome = await temp(context);
 	const upper = join(dshHome, 'SomeProject');
 	const lower = join(dshHome, 'someproject');
 	await mkdir(upper);
 	const locate = (projectRoot) => resolveProjectLocation({ dshHome, projectRoot });
 	const first = await locate(upper);
-	if (process.platform === 'win32') {
+	const aliasStat = await stat(lower).catch(error => {
+		if (error.code !== 'ENOENT') throw error;
+	});
+	if (aliasStat) {
+		assert.equal(aliasStat.ino, (await stat(upper)).ino);
 		assert.equal((await locate(lower)).memoryDir, first.memoryDir);
 		await writeFile(first.projectFile, JSON.stringify({ path: lower }));
 		assert.equal((await locate(upper)).memoryDir, first.memoryDir);
@@ -721,6 +754,23 @@ test('path spelling follows the actual filesystem and reuses Windows legacy iden
 		assert.notEqual((await locate(lower)).memoryDir, first.memoryDir);
 	}
 });
+
+test('macOS and Windows reuse pre-0.8 alias slugs without splitting a project',
+	{ skip: !['darwin','win32'].includes(process.platform) }, async context => {
+		const dshHome = await temp(context);
+		const target = join(dshHome, 'Éxample');
+		const alias = join(dshHome, 'old');
+		await mkdir(target);
+		await dirLink(target, alias);
+		const old = join(dshHome, 'projects', encodeProjectSlug(alias));
+		await mkdir(old, { recursive: true });
+		await writeFile(join(old, '.project.json'), JSON.stringify({ path: alias }));
+		const paths = [alias, target, await realpath(target)];
+		if (process.platform === 'darwin') paths.push(target.normalize('NFD'));
+		for (const projectRoot of paths) {
+			for(const create of [false,true]) assert.equal((await resolveProjectLocation({ dshHome, projectRoot,create })).projectDir, old);
+		}
+	});
 
 test('store checks every parent for reads, creates, edits, moves and deletes', async (context) => {
 	const dir = await temp(context);
@@ -934,4 +984,40 @@ test('same-length rewrite with preserved mtime invalidates a settled snapshot', 
 	assert.equal(after.files[0].content, 'two');
 	if (before.cacheable) assert.notEqual(after.fingerprint, before.fingerprint);
 	assert.notEqual(store.memoryDigest(before.files), store.memoryDigest(after.files));
+});
+
+test('v8 unlink rechecks a busy target before recovery or Windows retry', async context => {
+	const { change, commit, withProject } = await import('../lib/transactions.js');
+	for (const external of [false, true]) {
+		const dir = await temp(context);
+		const location = { projectDir: dir };
+		const relative = 'memory/project/busy.md';
+		const file = join(dir, relative);
+		await mkdir(join(dir, 'memory', 'project'), { recursive: true });
+		await writeFile(file, 'initial');
+		const remove = fs.unlink;
+		let attempts = 0;
+		await withFilesystemMocks(context, {
+			async unlink(target) {
+				if (target === file && ++attempts === 1) {
+					if (external) await writeFile(file, 'changed while busy');
+					throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+				}
+				return remove(target);
+			},
+		}, async () => {
+			const edit = withProject(location, null, root => commit(root, [change(relative, 'initial', null)]));
+			if (process.platform === 'win32' && !external) await edit;
+			else await assert.rejects(edit, /recovery/u);
+		});
+		const next = withProject(location, null, () => true);
+		if (external) {
+			await assert.rejects(next, /recovery/u);
+			assert.equal(await readFile(file, 'utf8'), 'changed while busy');
+		} else {
+			await next;
+			await assert.rejects(stat(file), { code: 'ENOENT' });
+		}
+		assert.equal(attempts, !external && process.platform === 'win32' ? 2 : 1);
+	}
 });

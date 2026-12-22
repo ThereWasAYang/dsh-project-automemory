@@ -1,11 +1,10 @@
 /**
  * Project memory for DeepSeek Harness.
  *
- * Every project gets one private memory directory under the harness home:
- * `$DSH_HOME/projects/<project-slug>/memory`. The first step of every
- * conversation in that project loads top-level Markdown and available topic
- * paths into a durable `<system-reminder>` message. Completed turns can produce
- * automatic notes alongside files maintained with the `memory` tool.
+ * A project owns its formal memory/, optional TEMP_MEMORY/ review queue
+ * and private .memory-state/ under $DSH_HOME/projects/<project-slug>.
+ * Conversation reminders contain up to 256 verified formal links. The tool
+ * and background extraction submit proposals to one decision engine.
  * Memory stays outside the project directory, so project-specific
  * knowledge no longer has to be mixed into the user-global `~/.dsh/AGENTS.md`
  * (which every project reads) or into a project `AGENTS.md` (which every agent
@@ -25,10 +24,10 @@ import zh from './locale/zh.json' with { type: 'json' };
 import en from './locale/en.json' with { type: 'json' };
 import { createMemoryTool } from './lib/tool.js';
 import { findProjectRoot, memoryPathParts, resolveProjectLocation } from './lib/paths.js';
+import { installUpgrades } from './lib/upgrade.js';
 import { projectReminder } from './lib/context.js';
 import { installAutoExtraction } from './lib/extract.js';
 import { createExtractionUsage } from './lib/extraction-usage.js';
-import { MIN_AUTO_MEMORY_BYTES } from './lib/auto-memory.js';
 import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -38,6 +37,7 @@ export const name = 'project-memory';
 export const inject = ['tools', 'workingDirectory'];
 
 const DEFAULT_EXTRACT_TIMEOUT_MS = 20000;
+const DEFAULT_EXTRACT_FIELD_BYTES = 4 * 1024;
 const DEFAULT_AUTO_MEMORY_BYTES = 64 * 1024;
 const DEFAULT_RECENT_COUNT = 5;
 const MAX_TIMEOUT_MS = 2147483647;
@@ -61,7 +61,8 @@ export const Config = z.object({
   autoExtract: z.boolean().default(true).volatile(),
   extractProvider: z.string().pattern(routeId).default('').volatile(),
   extractModel: z.string().pattern(routeId).default('').volatile(),
-  extractToolTrace: z.boolean().default(false).volatile(),
+  maxExtractUserBytes: byteBudget(1, DEFAULT_EXTRACT_FIELD_BYTES),
+  maxExtractAnswerBytes: byteBudget(1, DEFAULT_EXTRACT_FIELD_BYTES),
   autoExtractTimeoutMs: z.number().min(1).max(MAX_TIMEOUT_MS).step(1).default(DEFAULT_EXTRACT_TIMEOUT_MS).volatile(),
   maxAutoMemoryBytes: byteBudget(1, DEFAULT_AUTO_MEMORY_BYTES),
   recentMemoryCount: z.number().min(1).max(MAX_RECENT_COUNT).step(1).default(DEFAULT_RECENT_COUNT).volatile(),
@@ -77,17 +78,19 @@ function resolveRuntimeConfig(rowConfig) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     throw new TypeError('project-memory: maxBytes must be a non-negative safe integer');
   }
-  const maxSourceBytes = rowConfig?.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
-  if (!Number.isSafeInteger(maxSourceBytes) || maxSourceBytes <= 0) {
-    throw new TypeError('project-memory: maxSourceBytes must be a positive safe integer');
+  function positiveBytes(name, fallback) {
+    const value = rowConfig?.[name] ?? fallback;
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new TypeError(`project-memory: ${name} must be a positive safe integer`);
+    }
+    return value;
   }
+  const maxSourceBytes = positiveBytes('maxSourceBytes', DEFAULT_MAX_SOURCE_BYTES);
+  const maxExtractUserBytes = positiveBytes('maxExtractUserBytes', DEFAULT_EXTRACT_FIELD_BYTES);
+  const maxExtractAnswerBytes = positiveBytes('maxExtractAnswerBytes', DEFAULT_EXTRACT_FIELD_BYTES);
   const autoExtract = rowConfig?.autoExtract ?? true;
   if (typeof autoExtract !== 'boolean') {
     throw new TypeError('project-memory: autoExtract must be a boolean');
-  }
-  const extractToolTrace = rowConfig?.extractToolTrace ?? false;
-  if (typeof extractToolTrace !== 'boolean') {
-    throw new TypeError('project-memory: extractToolTrace must be a boolean');
   }
   function routeField(name) {
     const value = rowConfig?.[name] ?? '';
@@ -100,10 +103,7 @@ function resolveRuntimeConfig(rowConfig) {
   if (!Number.isSafeInteger(autoExtractTimeoutMs) || autoExtractTimeoutMs < 1 || autoExtractTimeoutMs > MAX_TIMEOUT_MS) {
     throw new TypeError('project-memory: autoExtractTimeoutMs must be an integer from 1 to 2147483647');
   }
-  const maxAutoMemoryBytes = rowConfig?.maxAutoMemoryBytes ?? DEFAULT_AUTO_MEMORY_BYTES;
-  if (!Number.isSafeInteger(maxAutoMemoryBytes) || maxAutoMemoryBytes < 1) {
-    throw new TypeError('project-memory: maxAutoMemoryBytes must be a positive integer');
-  }
+  positiveBytes('maxAutoMemoryBytes', DEFAULT_AUTO_MEMORY_BYTES);
   const recentMemoryCount = rowConfig?.recentMemoryCount ?? DEFAULT_RECENT_COUNT;
   if (!Number.isInteger(recentMemoryCount) || recentMemoryCount < 1 || recentMemoryCount > MAX_RECENT_COUNT) {
     throw new TypeError(`project-memory: recentMemoryCount must be an integer from 1 to ${MAX_RECENT_COUNT}`);
@@ -118,11 +118,9 @@ function resolveRuntimeConfig(rowConfig) {
   }
   memoryPathParts(indexFile);
   const dshHome = resolveDshHome();
-  const autoMemoryLimit = Math.min(maxAutoMemoryBytes, maxSourceBytes);
   // A partial legacy route is ambiguous across sessions. Keep it editable,
   // but never fill in its missing half from a different provider.
   const extractionDisabled = !autoExtract ? 'off' : !maxBytes ? 'loading-off'
-    : autoMemoryLimit < MIN_AUTO_MEMORY_BYTES ? 'capacity'
     : Boolean(extractProvider) !== Boolean(extractModel) ? 'route-incomplete' : undefined;
   return {
     maxBytes,
@@ -131,9 +129,9 @@ function resolveRuntimeConfig(rowConfig) {
     autoExtract: !extractionDisabled,
     extractProvider,
     extractModel,
-    extractToolTrace,
+    maxExtractUserBytes,
+    maxExtractAnswerBytes,
     autoExtractTimeoutMs,
-    maxAutoMemoryBytes: autoMemoryLimit,
     recentMemoryCount,
     projectRootMarkers: [...markers],
     indexFile,
@@ -183,16 +181,16 @@ export function apply(ctx, rowConfig) {
   });
 }
 
-function activate(ctx, config, paused, usage) {
+function activate(ctx, settings, paused, usage) {
+  const config = { ...settings, upgrades: installUpgrades(ctx, settings) };
   const pending = new Map();
   const notices = new WeakMap();
-  const extraction = config.autoExtract ? installAutoExtraction(ctx, config, pending, notices, paused, usage) : undefined;
+  const extraction = installAutoExtraction(ctx, config, pending, notices, paused, usage);
   ctx.effect(() => ctx.tools.register(createMemoryTool({
-    ctx, config, reviewWrite: extraction?.reviewWrite, onMutate: extraction?.activity.invalidate,
+    ctx, config, extraction,
   })), 'project-memory.tool');
   installMemoryPanel(ctx, config, { pending, notices, paused, extraction, usage });
   if (config.maxBytes <= 0) return;
-  const sessionStates = new WeakMap();
   ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal, modelSelection }, next) => {
     const decision = await next();
     try {
@@ -206,14 +204,14 @@ function activate(ctx, config, paused, usage) {
       const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
       signal.throwIfAborted();
       const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot, create: false, preview: true });
-      const reminder = await projectReminder(config, session, location, signal, sessionStates, extraction?.observeIndex);
+      extraction.begin(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir }, modelSelection);
+      const reminder = await projectReminder(config, session, location, signal, modelSelection);
       signal.throwIfAborted();
-      extraction?.begin(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir }, modelSelection);
       if (!reminder?.text) return decision;
       const message = createUserMessage({ content: [{ type: 'text', text: reminder.text }], source: reminder.source });
       return { ...decision, messages: [...decision.messages, message] };
     } catch (error) {
-      if (!signal.aborted) ctx.logger.warn('project-memory: unable to load project memory: %o', error);
+      if (!signal.aborted) ctx.logger.warn('project-memory: unable to load project memory');
       return decision;
     }
   });

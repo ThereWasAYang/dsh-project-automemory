@@ -2,7 +2,7 @@
 
 [Back to the overview](../README.en.md) · [中文](installation.zh.md) · [Configuration](configuration.md)
 
-Use Node.js 24 or later and DSH `^0.3.0-rc.2`. Install the plugin in the profile you actually use. Version 0.7.0 was tested with DSH 0.3.0-rc.4.
+Use Node.js 24 or later and DSH `^0.3.0-rc.2`. Install the plugin in the profile you actually use. The 0.8.0 development version was tested with DSH 0.3.0-rc.4.
 
 ## Install from npm
 
@@ -22,7 +22,7 @@ Choose Git in the plugin installer and enter `https://github.com/ThereWasAYang/d
 dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-To pin a published release, append a tag such as `#v0.6.0` to the Git URL. This example pins the previous release. You can also pass the full Git URL to `plugin_manager` as the target.
+To pin a published release, append a tag such as `#v0.7.0` to the Git URL. This example pins the previous release. You can also pass the full Git URL to `plugin_manager` as the target.
 
 ## Install a local folder
 
@@ -36,6 +36,33 @@ Reinstall the folder after editing the source. New conversations can use the plu
 
 ## Update and migrate
 
-- **npm**. Open **Plugins → Installed → dsh-project-automemory** and use the update button when a release is available.
-- **Git**. Update through the plugin index or use `plugin_manager` to remove and reinstall the Git target. Change the tag if you pinned a release.
-- **From 0.6.0**. Existing Markdown and capacity overrides remain in place. Two empty model IDs follow each session. A complete pair appears in the picker. If only one ID was set, [choose both fields or turn off the dedicated model](configuration.md#model-selection) to resume auxiliary requests. Existing notes remain available.
+**0.8.0 is a local development version.** Check the installed version when using npm or Git. For eligible npm installations, opening Project memory can query the host plugin manager for a compatible stable update. Successful results are cached per profile in this browser for up to 24 hours. Only the highest newer compatible stable version is offered. Skipping it or opening the native manager dismisses that version. Closing the panel keeps the reminder. Reconnecting allows another check. Git pins and local folders are excluded. The plugin never installs updates. Offline or unsupported hosts retain memory features.
+
+### From 0.7.0
+
+**After upgrading, keep chatting.** Keep the same `DSH_HOME` and `indexFile`. Stop older processes that could still write to the project and start DSH with the new plugin. Backup and migration run locally with no model requests. A normal upgrade shows no notification, adds no review tasks and requires no input.
+
+- The plugin prioritizes the current project, then checks other verified project stores under the same home one at a time. Newly available stores are also checked on first use. Local migration runs even when preloading or extraction is off and leaves these settings unchanged. Installation scripts never read memories. A one-shot CLI session waits for the current project and any accessed projects on exit. Unfinished background work on other stores resumes on the next start.
+- For each project, the host archives `memory/` and reopens the ZIP to verify paths, sizes, CRC-32 and SHA-256. It checks the source again before switching. **Backup failure leaves the old index untouched.** A safe preview can remain available in read-only mode.
+- Saved notes and managed `AUTO_MEMORY.md` entries move into four categories under `MEMORY.md`. Duplicates merge. A single reliable explicit fact takes precedence over a conflicting managed value in the same scope when the latter has no extra conditions. For example, an explicit acceptance date of the 25th wins over an automatically recorded 29th. A later change in conversation can trigger the [usual two choices](memory.md#session-panel).
+- Unclear subjects, unresolved conflicts, oversized notes and missing links stay in the backup, outside model context and the review queue. Handwritten material, old topics and custom indexes may also remain on disk. For optional tracing, open **Project memory → Backup and recovery → View migration report**. The read-only report lists source files, line numbers, dispositions and existing destinations.
+
+**If migration pauses**, expand **Memory temporarily read-only** at the bottom of Project memory. For temporary failures such as lock contention or a full disk, the next real project use can retry after successive waits of 30 seconds, 2 minutes and 10 minutes. Panel refreshes never trigger retries. The plugin stops after three retries. For ownership, permission, layout or integrity issues, preserve your files and address the cause before choosing **Retry migration** or restarting. Retry any explicitly unsaved work once writing is available.
+
+**Large projects**　The ZIP uses standard STORE entries without compression. Automatic migration allows up to 512 MiB of source bytes, 16,384 files and folders, 16 MiB of parsed indexes and topics, and 10,000 source items per project. ZIP paths can contain up to 230 UTF-16 code units. The separate pre-rollback snapshot allows 576 MiB and 32,768 entries to accommodate generated notes, indexes and state. On re-migration, only the four category directories themselves are exempt from the original count. Their contents still count. Exceeding a limit pauses migration and preserves originals. Stop older writers and make a copy before moving large attachments or shortening paths. Host logs may be hidden in CLI sessions. The `headless --json` conversation stream excludes migration reports.
+
+#### Retrieve the original files
+
+Choose **Project memory → Backup and recovery → Open backup folder**. If a file manager is unavailable, copy the folder path on the DSH host. You can also open this location directly. Long project identifiers are shortened with a digest suffix.
+
+```text
+$DSH_HOME/backups/dsh-project-automemory/<project-id>/memory-v0.7.0-<UTC-time>-<id>.zip
+```
+
+Extract into a **new, empty folder**. On Windows a short destination such as `C:\mem` helps. See `README.txt` for recovery and `manifest.json` for the index name, paths and checksums. `memory/` includes original indexes, shared details, drafts, unindexed files and attachments. Empty folders are rebuilt as needed. Plugin locks, staging files, `.DS_Store`, `Thumbs.db` and `desktop.ini` are omitted. On macOS the plugin also ignores paired `._` metadata when it recognizes the AppleDouble header and layout. Ordinary hidden files and unpaired originals are retained. ZIPs are unencrypted and retained. Use a private home directory and check inherited Windows permissions on custom paths. Copy a backup to another disk for protection against disk failure.
+
+**To restore the whole library**, choose **Roll back** in **Backup and recovery**. The confirmation offers **Roll back** and **Cancel** with focus on Cancel. The plugin creates a separate `memory-v0.8.0-rollback-<UTC-time>-<id>.zip` in the same folder for your current notes, drafts, attachments, proposals and state. Both generations must pass verification before restoration. Drafts and attachments stay in place. Keep `.memory-state/migration/` and the independent ZIPs. The installed plugin version stays the same. Memory remains read-only across restarts until you choose **Back up and migrate again**. Previous ZIPs are retained.
+
+**Interrupted recovery**　If the internal migration history is damaged, saved notes and everyday decisions remain available. Use the independent ZIP to inspect the originals. Automatic rollback requires intact history. On volumes without hard links, the plugin creates new files exclusively. A power failure or forced process exit during a write may leave a partial file that cannot be matched to the journal. Recovery stops to protect later edits. Keep separate copies of the active folder and ZIP, then inspect the originals in an empty directory.
+
+**Usage changes**　A positive `maxBytes` preloads up to 256 entries regardless of the old byte count. Review can include saved details. Long histories can require multiple batches. Separate facts in a turn that used save can still be extracted. See [what gets sent](extraction.md#what-gets-sent).

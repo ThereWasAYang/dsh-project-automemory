@@ -8,12 +8,22 @@ The plugin runs ES modules directly. `index.js` registers the host services and 
 
 ```bash
 npm test
-npm pack --dry-run
+npm run check:pack
 ```
 
-CI checks tests and package contents on Windows and Ubuntu. Filesystem tests use temporary directories, symlinks and concurrent writes. In an isolated copy with the matching DSH peer modules available, set `DSH_TEST_REAL_PEERS=1` and run `node --test test/plugin.test.mjs` to verify the real interfaces.
+`check:pack` checks the npm file list against modules reachable from both entry points, the search worker, locales and public guides. The compatibility fixtures in `fixtures/v07/` stay outside the package.
 
-Check two sessions using different models, matching model IDs across providers, catalog failure and recovery, missing usage, explicit saves while paused, linked details and undo. For a cache experiment, vary the conversation and compare the actual request prefixes in UTF-8 bytes while keeping history fixed. Measure hit rate separately with host-reported token data.
+CI checks tests and package contents on Windows, macOS and Ubuntu. Filesystem tests use temporary directories, symlinks and concurrent writes. In an isolated copy with the matching DSH peer modules available, set `DSH_TEST_REAL_PEERS=1` and run `node --test test/plugin.test.mjs` to verify the real interfaces.
+
+Use a separate temporary `DSH_HOME` and synthetic projects for migration, rollback and crash recovery. Check the 256/257 boundary, 3,000 Chinese entries, ten shared review slots, stale controls, narrow layouts, collapsed panels, pause, offline behavior, upgrades, statistics, configuration and undo. Measure model recognition separately from deterministic host tests.
+
+Verify quiet completion, bounded retries, retirement of old multi-choice cards and both ZIPs after interrupted rollback. Run `node --test test/upgrade.test.mjs` for isolated ZIP recovery, concurrency, disk failure and process interruption tests. The interoperability test uses `ditto` on macOS, PowerShell `Expand-Archive` on Windows and Python 3 `zipfile` on Linux. The plugin uses only Node built-ins to write and verify ZIPs.
+
+For the optional storage boundary test, use a temporary volume with at least 3 GiB free. Run `DSH_TEST_LARGE_UPGRADE=1 node --test --test-name-pattern="full legacy byte budget" test/upgrade.test.mjs`. It creates 16,382 source entries totaling 512 MiB, upgrades, rolls back and migrates again, then checks all three ZIPs. Ordinary test runs omit this large fixture.
+
+### Evaluate recognition separately
+
+Run `node scripts/evaluate-memory.mjs tmp/semantic` to generate 30 Chinese examples, a 3,000-entry index and a separate answer key. The script runs offline. Submit only `cases.txt` and `long.txt` as independent tool-free requests. Save each result as JSON containing a `response` string in `cases.json` and `long.json`. Use `node scripts/evaluate-memory.mjs tmp/semantic --score` to check the inputs and score decisions and conflicts. Synthetic batch results do not predict accuracy for a particular project.
 
 ## Documentation and publishing
 

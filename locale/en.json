@@ -1,19 +1,20 @@
 {
   "meta": {
     "title": "Project Memory",
-    "description": "Save and search private project notes, choose an extraction model, view details and token usage in the Session panel and undo automatic updates."
+    "description": "Search project memories by people, experience, work and references. Compare proposed changes, check sources and usage, and decide what to keep."
   },
   "config": {
-    "autoExtract": "Extract and review notes with additional model calls that may incur charges. Existing notes remain readable when disabled.",
-    "extractToolTrace": "Share up to 2 KiB of filtered build, test and lint summaries with the reviewer. Summaries may include commands and relative paths.",
+    "autoExtract": "Review proposed saves and extract facts after completed turns. Multiple model requests may incur charges. Disable for local checks only.",
     "extractProvider": "Dedicated extraction provider ID. Leave both IDs blank to follow each session for extraction and review.",
     "extractModel": "Dedicated model ID for the selected provider. A partial pair suspends extraction and review.",
+    "maxExtractUserBytes": "UTF-8 byte limit for user messages in a turn. Defaults to 4096 (4 KiB). Larger inputs skip extraction. Raising the limit may increase token usage and latency.",
+    "maxExtractAnswerBytes": "UTF-8 byte limit for the final assistant reply. Defaults to 4096 (4 KiB). Larger replies are omitted entirely. Raising the limit may increase token usage and latency.",
     "autoExtractTimeoutMs": "Timeout in milliseconds, from 1 to 2,147,483,647. Reasoning models get twice the time up to this ceiling.",
-    "maxBytes": "Context budget per reminder in UTF-8 bytes, minimum 0. Zero disables both loading and extraction.",
-    "maxSourceBytes": "Read limit per top-level file in bytes, minimum 1. Larger files are skipped.",
-    "maxAutoMemoryBytes": "Automatic file limit in bytes, minimum 1. The smaller file limit applies. Extraction stops if one minimal note cannot fit.",
+    "maxBytes": "Legacy loading switch. Zero disables loading and extraction. Any positive value preloads up to 256 saved index entries.",
+    "maxSourceBytes": "Per-note byte limit, at least 1. Larger files are withheld from model context.",
+    "maxAutoMemoryBytes": "Accepted for older profiles. This no longer limits formal storage or the review queue.",
     "recentMemoryCount": "Default number of notes per page in the Session panel, from 1 to 20. Each client can override it.",
-    "indexFile": "Top-level Markdown filename for explicit notes. This index loads first.",
+    "indexFile": "Old top-level Markdown index for migration. The new index is always MEMORY.md.",
     "projectRootMarkers": "At least one file or directory name to look for when finding the project root. Changing it may switch which memory directory is used."
   }
 }

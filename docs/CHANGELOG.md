@@ -2,6 +2,18 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
+## 0.8.0 (unreleased)
+
+- **Restore defaults** at the top of Configuration applies the plugin defaults in one click, even with invalid edits or a missing model. Memories are kept.
+- Set separate user input and final reply limits, both 4 KiB by default. The right panel shows the active limit. Longer user input skips extraction. A longer reply is omitted in full. Increasing the limits may increase token usage and latency.
+- Remove optional tool verification summaries from background extraction. Existing `extractToolTrace` settings are ignored. No action is needed.
+- [Experience](extraction.md#how-experience-is-recorded) covers corrections, confirmed approaches and reusable solutions. The main model is prompted to save the problem and verified solution together when one problem in the same task takes at least three attempts.
+- Unify project memory in four categories with source and time metadata. [Automatic upgrades](installation.md#update-and-migrate) verify a per-project ZIP and create no review tasks. Inspect history, retry or roll back on demand. Rollback verifies a separate backup of current notes first.
+- Resolve conflicts in the [Session panel](memory.md#session-panel) or session header. Each project retains its latest ten proposals across conversations.
+- Preload up to 256 valid index entries. Search all formal notes. Pending changes, raw provenance and backups stay outside agent retrieval.
+- Use one decision path for explicit saves and extraction. Filter, edit, confirm deletions, recheck changes and undo moves between categories. Details, batches and supplementary extraction may increase model usage.
+- Check compatible npm updates, reuse verified macOS path aliases, handle AppleDouble metadata for locks on exFAT, and let one-shot headless reviews finish before shutdown.
+
 ## 0.7.0 — 2026-12-20
 
 - Expand [extraction usage](memory.md#extraction-usage) in the Session panel to check model calls, input tokens, cache hits, hit rate and output tokens. Partial results are flagged.

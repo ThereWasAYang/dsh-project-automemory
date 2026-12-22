@@ -8,12 +8,22 @@
 
 ```bash
 npm test
-npm pack --dry-run
+npm run check:pack
 ```
 
-CI 在 Windows 和 Ubuntu 执行测试与打包检查。文件系统测试会使用临时目录、符号链接和并发写入。要在已装好 DSH 同版本依赖的隔离副本中核对真实接口，可设置环境变量 `DSH_TEST_REAL_PEERS=1`，再运行 `node --test test/plugin.test.mjs`。
+`check:pack` 对照两个入口的模块依赖、独立搜索线程、语言文件和公开文档验证 npm 实际清单。`fixtures/v07/` 仅供旧格式和兼容性回归使用，不进入安装包。
 
-核对界面时，至少检查两个不同模型的会话、同名模型跨提供商切换、模型目录失败与恢复、用量缺失、暂停时主动保存、详情及撤销。统计实验用相同历史和不同问答比较实际请求的 UTF-8 公共前缀。模型命中率另以宿主返回的用量为准。
+CI 在 Windows、macOS 和 Ubuntu 执行测试与打包检查。文件系统测试会使用临时目录、符号链接和并发写入。要在已装好 DSH 同版本依赖的隔离副本中核对真实接口，可设置环境变量 `DSH_TEST_REAL_PEERS=1`，再运行 `node --test test/plugin.test.mjs`。
+
+用独立的临时 `DSH_HOME` 和合成项目做升级、回退与崩溃恢复测试。核对第 256 和 257 条、3,000 条中文索引、跨会话的 10 个待确认位置及失效按钮。界面需覆盖窄窗、折叠、暂停、离线、版本检查、统计、设置和撤销。模拟模型的判定用于验证程序行为，真实模型的误记和漏记率应另测。
+
+运行 `node --test test/upgrade.test.mjs` 可专测旧库升级、原件 ZIP 回读、跨进程抢锁、空间不足和强制中断恢复。测试只使用临时目录。覆盖静默完成、受限重试、旧版复合提案退出、原包损坏、回退前新版 ZIP 的写入失败与崩溃后双包复核。解压互操作检查在 macOS 调用 `ditto`，Windows 调用 PowerShell `Expand-Archive`，Linux 调用 Python 3 的 `zipfile`。运行插件本身只需要 Node 内置的文件和 ZIP 编码相关能力。
+
+如要单独核验大库边界，在至少有 3 GiB 可用空间的临时卷上运行 `DSH_TEST_LARGE_UPGRADE=1 node --test --test-name-pattern="full legacy byte budget" test/upgrade.test.mjs`。此用例生成 16,382 项旧资料和总计 512 MiB 的原件，核验迁移、回退、重迁与三份独立 ZIP。默认测试不生成这批大文件。
+
+### 单独评估语义识别
+
+`node scripts/evaluate-memory.mjs tmp/semantic` 会在本地生成 30 组中文问答、3,000 条长索引和独立的预期结果。脚本不会联网。分别将 `cases.txt` 和 `long.txt` 作为两个独立的无工具请求，仅将含 `response` 字符串的 JSON 结果保存为 `cases.json` 和 `long.json`。用 `node scripts/evaluate-memory.mjs tmp/semantic --score` 核对输入并记录漏记、误记和冲突统计。批量合成样本不能代表某个项目的实际识别率。
 
 ## 文档和发布
 

@@ -11,7 +11,7 @@ async function browser(react = {}, globals = {}, primitives = {}, services = {})
 	let entry, dictionaries;
 	const slots = new Map();
 	const loader = { load: value => { entry = value; } };
-	runInNewContext(await readFile(file, 'utf8'), { ...globals, window: { ...globals.window, __ModuleLoader__: loader } });
+	runInNewContext(await readFile(file, 'utf8'), { TextEncoder, ...globals, window: { ...globals.window, __ModuleLoader__: loader } });
 	assert.equal(entry.id, pkg.name);
 	const plugin = entry.factory(id => {
 		if (id === 'react') return { createElement: (type, props, ...children) => ({ type, props, children }), useId: () => 'test', ...react };
@@ -46,6 +46,9 @@ test('the browser entry contributes a localized section after background jobs an
 	english();
 	assert.equal(options.label(), 'Project memory');
 	assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.zh).sort());
+	assert.equal(dictionaries.zh.experience, '经验');
+	assert.equal(dictionaries.en.experience, 'Experience');
+	assert.equal(dictionaries.zh.feedback, undefined);
 	const key = (sessionId, cwd) => Section({
 		sessionId, useSession: select => select({ running: false }),
 		useProjection: name => { assert.equal(name, 'workingDirectory'); return cwd; },
@@ -59,11 +62,11 @@ test('a non-blocking status and a separate completed-turn footer work with the p
 	const listeners = new Map();
 	let latest;
 	const ref = { current: {} };
-	const data = { enabled: true, pending: false, updates: [{ turn: 4, changes: ['saved', 'promoted'], at: Date.now() }] };
+	const data = { enabled: true, pending: false, updates: [{ turn: 4, changes: ['updated', 'added'], at: Date.now() }] };
 	const { slots, dictionaries } = await browser({
 		useEffect: effect => effects.push(effect),
 		useState: () => [latest, value => { latest = typeof value === 'function' ? value(latest) : value; }],
-		useRef: () => ref,
+		useRef: initial => typeof initial === 'boolean' ? {current:initial} : ref,
 		useSyncExternalStore: (_, snapshot) => snapshot(),
 	}, {
 		fetch: async (url, { signal, cache }) => {
@@ -89,14 +92,14 @@ test('a non-blocking status and a separate completed-turn footer work with the p
 	const view = dock.type(dock.props);
 	assert.equal(view.props.role, 'status');
 	assert.equal(view.props['aria-live'], 'polite');
-	assert.match(JSON.stringify(view), /项目记忆已更新.*最新的主动记忆.*自动记忆/u);
+	assert.match(JSON.stringify(view), /项目记忆已更新.*新增记忆/u);
 	assert.match(JSON.stringify(footer(4)), /项目记忆已更新/u);
 	assert.equal(footer(3), null);
 	assert.equal(footer(4, 'aborted'), null);
-	data.updates.push({ turn: 5, changes: ['automatic'], at: ref.current.at + 1 });
+	data.updates.push({ turn: 5, changes: ['added'], at: ref.current.at + 1 });
 	await listeners.get('visibilitychange')();
 	assert.equal(footer(5), null);
-	assert.match(JSON.stringify(dock.type(dock.props)), /已替换冲突的自动记忆/u);
+	assert.match(JSON.stringify(dock.type(dock.props)), /新增记忆已生效/u);
 	for (const cleanup of cleanups) cleanup?.();
 	assert.equal(listeners.size, 0);
 	assert.equal(footer(4), null);
@@ -106,7 +109,7 @@ test('switching subdirectories refreshes status without replaying a dismissed up
 	const effects = [];
 	const seen = { current: {} };
 	let latest, cwd = 'repo/a', calls = 0, effectIndex;
-	const data = { now: 1600, scope: 1, updates: [{ turn: 1, at: 1500, changes: ['saved'] }] };
+	const data = { now: 1600, scope: 1, updates: [{ turn: 1, at: 1500, changes: ['updated'] }] };
 	const { slots } = await browser({
 		useEffect(effect, deps) {
 			const i = effectIndex++;
@@ -116,7 +119,7 @@ test('switching subdirectories refreshes status without replaying a dismissed up
 			effects[i] = { cleanup: effect(), deps };
 		},
 		useState: () => [latest, value => { latest = typeof value === 'function' ? value(latest) : value; }],
-		useRef: () => seen,
+		useRef: initial => typeof initial === 'boolean' ? {current:initial} : seen,
 		useSyncExternalStore: (_, snapshot) => snapshot(),
 	}, {
 		fetch: async () => { calls++; return Response.json(data); },
@@ -129,7 +132,7 @@ test('switching subdirectories refreshes status without replaying a dismissed up
 	const render = async () => {
 		effectIndex = 0;
 		const dock = Dock(props);
-		assert.equal(dock.props.key, 's');
+		assert.equal(dock.props.key, JSON.stringify(['s',cwd]));
 		dock.type(dock.props);
 		await new Promise(resolve => setImmediate(resolve));
 	};
@@ -145,10 +148,10 @@ test('switching subdirectories refreshes status without replaying a dismissed up
 	assert.ok(footer());
 	cwd = 'other';
 	data.scope++;
-	data.updates[0] = { turn: 2, at: 1500, changes: ['promoted'] };
+	data.updates[0] = { turn: 2, at: 1500, changes: ['removed'] };
 	await render();
 	assert.equal(footer(), null);
-	assert.equal(latest.changes[0], 'promoted');
+	assert.equal(latest.changes[0], 'removed');
 	data.updates = [];
 	cwd = 'empty';
 	await render();
@@ -165,7 +168,7 @@ async function pollingDock(responses) {
 	const { slots, dictionaries } = await browser({
 		useEffect: effect => effects.push(effect),
 		useState: () => [latest, value => { latest = typeof value === 'function' ? value(latest) : value; }],
-		useRef: () => seen,
+		useRef: initial => typeof initial === 'boolean' ? {current:initial} : seen,
 		useSyncExternalStore: (_, snapshot) => snapshot(),
 	}, {
 		AbortController,
@@ -207,33 +210,33 @@ test('a completed turn keeps polling through network and HTTP errors, using the 
 		{ enabled: true, pending: true, now: 90000, updates: [] },
 		new Response(null, { status: 503 }),
 		new Error('offline'),
-		{ enabled: true, pending: true, now: 100000, updates: [{ at: 30000, turn: 1, changes: ['expired'] }] },
+		{ enabled: true, pending: true, now: 100000, updates: [{ at: 30000, turn: 1, changes: ['review'] }] },
 		{ enabled: true, pending: false, now: 110000, updates: [
-			{ at: 30000, turn: 1, changes: ['expired'] },
-			{ at: 109000, turn: 2, changes: ['automatic', 'unsupported', 'constructor'] },
+			{ at: 30000, turn: 1, changes: ['review'] },
+			{ at: 109000, turn: 2, changes: ['added', 'unsupported', 'constructor'] },
 		] },
 	]);
-	for (const ms of [750, 750, 1500, 750]) {
+	for (const ms of [800, 1200, 2400, 800]) {
 		assert.deepEqual(dock.timers, [ms]);
 		assert.ok(!dock.render());
 		await dock.tick();
 	}
-	assert.deepEqual(dock.timers, []);
+	assert.deepEqual(dock.timers, [4000]);
 	assert.equal(dock.calls, 5);
 	const view = JSON.stringify(dock.render());
-	assert.match(view, /Replaced conflicting automatic notes/u);
+	assert.match(view, /New memories saved/u);
 	assert.doesNotMatch(view, /obsolete|undefined|unsupported|constructor/u);
 	dock.dispose();
 });
 
-test('the first status request after completion can recover, but repeated failures and authorization errors stop', async () => {
+test('the first status request after completion can recover, backing off through failures and stopping on authorization errors', async () => {
 	const dock = await pollingDock(Array.from({ length: 6 }, () => new Error('offline')));
-	for (const ms of [750, 1500, 3000, 6000, 6000]) {
+	for (const ms of [1200, 2400, 4800, 9600, 19200]) {
 		assert.deepEqual(dock.timers, [ms]);
 		await dock.tick();
 	}
 	assert.equal(dock.calls, 6);
-	assert.deepEqual(dock.timers, []);
+	assert.deepEqual(dock.timers, [30000]);
 	dock.dispose();
 	for (const status of [400, 401, 403, 404]) {
 		const rejected = await pollingDock([new Response(null, { status })]);
@@ -246,7 +249,7 @@ test('the folder POST is cancelled on unmount and a late response cannot update 
 	const effects = [];
 	const folderStates = [];
 	const values = [5, { offset: 0 }, {}, {
-		items: [], defaultCount: 5, totalCount: 0, offset: 0, counts: { saved: 0, automatic: 0 }, issues: [], context: { files: [] },
+		items: [], defaultCount: 5, total: 0, offset: 0, types: {}, reviews:[], issues: [], context: { total:0,files: [],truncated:[] },
 	}, 0];
 	const response = Promise.withResolvers();
 	let signal;
@@ -281,12 +284,13 @@ test('the folder POST is cancelled on unmount and a late response cannot update 
 });
 
 const base = {
-	autoExtract: true, extractToolTrace: false, extractProvider: '', extractModel: '', autoExtractTimeoutMs: 20000,
+	autoExtract: true, extractProvider: '', extractModel: '', autoExtractTimeoutMs: 20000,
+	maxExtractUserBytes: 4096, maxExtractAnswerBytes: 4096,
 	maxBytes: 16384, maxSourceBytes: 262144, maxAutoMemoryBytes: 65536, recentMemoryCount: 5,
 	indexFile: 'MEMORY.md', projectRootMarkers: ['.git'],
 };
 
-test('all 11 localized configuration fields stage edits against the displayed revision and reset to inherited values', async context => {
+test('localized settings support a preload switch, staged edits and a direct reset', async context => {
 	const languages = await Promise.all(['en', 'zh'].map(async lang =>
 		JSON.parse(await readFile(new URL('../locale/' + lang + '.json', import.meta.url), 'utf8'))));
 	for (const { config } of languages) {
@@ -300,7 +304,7 @@ test('all 11 localized configuration fields stage edits against the displayed re
 	const t = (key, vars) => dictionaries.zh[key].replace(/\{(\w+)\}/gu, (_, name) => vars[name]);
 	assert.equal(component({ view: 'summary', t }), t('configSummary'));
 	const calls = [];
-	const state = { status: 'ready', value: base, base, user: { maxBytes: 16384 }, writable: true, revision: 10 };
+	const state = { status: 'ready', value: { ...base, maxBytes: 8192 }, base, user: { maxBytes: 8192 }, writable: true, revision: 10 };
 	const view = component({ view: 'page', t, form: {
 		state, mutate: async (ops, revision) => { calls.push(JSON.parse(JSON.stringify({ ops, revision }))); return true; },
 	} });
@@ -313,41 +317,49 @@ test('all 11 localized configuration fields stage edits against the displayed re
 		return nodes(render()).find(node => node.props?.['aria-label'] === t(key)).props;
 	}
 	const change = (key, value) => control(key).onChange({ target: { value } });
-	for (const name of Object.keys(base).filter(key => !['extractProvider', 'extractModel'].includes(key))) assert.ok(control(name));
+	for (const name of Object.keys(base).filter(key => !['extractProvider', 'extractModel','maxBytes','maxAutoMemoryBytes'].includes(key))) assert.ok(control(name));
 	assert.ok(!nodes(render()).some(node => node.type === 'select'));
 	assert.equal(control('autoExtract')['aria-describedby'], 'test-autoExtract');
-	assert.equal(control('extractToolTrace')['aria-describedby'], 'test-extractToolTrace');
+	for (const key of ['maxExtractUserBytes', 'maxExtractAnswerBytes']) {
+		assert.equal(control(key).value, 4096);
+		assert.equal(control(key)['aria-describedby'], 'test-' + key + ' test-limits');
+	}
+	for (const dict of [dictionaries.zh, dictionaries.en]) {
+		assert.equal(dict.extractToolTrace, undefined);
+		assert.equal(dict.traceHelp, undefined);
+	}
+	assert.match(dictionaries.en.limitHelp, /4 KiB.*token usage and latency/u);
 	assert.equal(control('projectRootMarkers').rows, 2);
 	assert.equal(render().props.state.dirty, false);
 	const hasText = value => nodes(render()).some(node => node.children.includes(value));
 	assert.ok(hasText('普通模型最多等待 20 秒，推理模型最多等待 40 秒。'));
+	assert.ok(hasText(t('limitHelp')));
+	assert.match(t('limitHelp'), /4 KiB.*Token 消耗和处理延迟/u);
+	assert.ok(hasText('超限时跳过本轮自动提取。'));
+	assert.ok(hasText('超限时省略整条回答。'));
 	change('autoExtractTimeoutMs', '2147483647');
 	assert.ok(hasText('普通模型最多等待 2147483.647 秒，推理模型最多等待 2147483.647 秒。'));
 	change('autoExtractTimeoutMs', '20000');
-	change('maxBytes', '0');
-	change('maxAutoMemoryBytes', '0');
+	control('autoLoad').onClick();
+	change('maxSourceBytes', '0');
 	assert.ok(hasText(t('positiveBytes')));
 	assert.ok(nodes(render()).some(node => node.props?.code === 'loading-will-stop'));
-	change('maxAutoMemoryBytes', '9007199254740992');
+	change('maxSourceBytes', '9007199254740992');
 	assert.ok(hasText(t('bytesTooLarge')));
-	change('maxBytes', '16384');
-	change('maxAutoMemoryBytes', '45');
-	assert.ok(nodes(render()).some(node => node.props?.code === 'capacity-too-small'));
-	change('maxAutoMemoryBytes', '46');
-	assert.ok(!nodes(render()).some(node => node.props?.code === 'capacity-too-small'));
-	change('maxAutoMemoryBytes', '65536');
+	control('autoLoad').onClick();
+	change('maxSourceBytes','262144');
+	assert.ok(!nodes(render()).some(node => node.props?.['aria-label'] === 'maxAutoMemoryBytes'));
 	change('indexFile', 'MEMORY.md ');
 	assert.equal(render().props.state.invalid, false);
 	assert.equal(render().props.state.dirty, false);
-	control('extractToolTrace').onClick();
 	control('separateModel').onClick();
 	assert.ok(render().props.state.invalid);
 	await settle();
 	change('extractProvider', 'example');
 	change('extractModel', 'demo');
 	change('projectRootMarkers', '.root\n.git\n.root');
-	for (const [key, value] of [['maxAutoMemoryBytes', '-1'], ['autoExtractTimeoutMs', '2147483648'],
-		['recentMemoryCount', '0'], ['maxBytes', '1.2'], ['indexFile', '../other.md'], ['indexFile', 'AUX.md'],
+	for (const [key, value] of [['maxSourceBytes', '-1'], ['autoExtractTimeoutMs', '2147483648'],
+		['recentMemoryCount', '0'], ['maxSourceBytes', '1.2'], ['indexFile', '../other.md'], ['indexFile', 'AUX.md'],
 		['indexFile', ' AUTO_MEMORY.md'], ['indexFile', ' .md'], ['indexFile', ' CON.md']]) {
 		change(key, value);
 		assert.ok(render().props.state.invalid);
@@ -364,12 +376,18 @@ test('all 11 localized configuration fields stage edits against the displayed re
 	await render().props.onSave();
 	assert.equal(calls[0].revision, 10);
 	assert.deepEqual(Object.fromEntries(calls[0].ops.map(op => [op.path[0], op.value])), {
-		extractToolTrace: true, extractProvider: 'example', extractModel: 'demo', projectRootMarkers: ['.root', '.git'],
+		extractProvider: 'example', extractModel: 'demo', projectRootMarkers: ['.root', '.git'],
 	});
-	nodes(render()).find(node => node.children.includes(t('reset'))).props.onClick();
-	await render().props.onSave();
+	const resetButton = nodes(render()).find(node => node.children.includes(t('reset')));
+	assert.equal(resetButton.props['aria-describedby'], 'test-reset');
+	assert.ok(hasText(t('resetHelp')));
+	await resetButton.props.onClick();
+	assert.equal(hasText(t('restored')), false, 'the Host has not delivered its updated snapshot yet');
 	assert.deepEqual(calls[1].ops, [{ op: 'unset', path: ['maxBytes'] }]);
+	state.value = base;
 	state.user = {};
+	state.revision++;
+	assert.ok(hasText(t('restored')));
 	assert.equal(nodes(render()).find(node => node.children.includes(t('reset'))).props.disabled, true);
 	change('recentMemoryCount', '8');
 	for (const mutate of [async () => false, async () => { throw new Error('write failed'); }]) {
@@ -391,11 +409,16 @@ test('all 11 localized configuration fields stage edits against the displayed re
 // Each mounted component owns its hook slots. Render after settling queued requests.
 async function mountedClient(context, fetch, primitives, catalog = async () => ({
 	ok: true, value: { groups: [{ id: 'example', models: [{ id: 'demo' }] }] },
-})) {
+}), extras = {}) {
 	const timers = new Map();
 	const subscriptions = new Map();
 	const on = (name, fn) => { subscriptions.set(name, fn); return () => subscriptions.delete(name); };
-	const target = { addEventListener() {}, removeEventListener() {} };
+	const listeners = new Map();
+	const target = {
+		addEventListener(name,fn){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn);},
+		removeEventListener(name,fn){listeners.get(name)?.delete(fn);},
+	};
+	const navigator = {onLine:extras.online??true};
 	let active;
 	function slot(create) {
 		const index = active.index++;
@@ -414,12 +437,13 @@ async function mountedClient(context, fetch, primitives, catalog = async () => (
 			active.effects.push(() => { effect.dispose?.(); effect.dispose = fn(); });
 		},
 	}, {
-		fetch, AbortController, document: target, window: target,
+		fetch, AbortController, document: target, window: target, localStorage:extras.storage,navigator,
 		setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
 		clearTimeout: fn => timers.delete(fn),
-	}, primitives, { remote: { models: { catalog }, $on: on }, on });
+	}, primitives, { remote: { models: { catalog }, $on: on, pluginManager:extras.api }, on, get:extras.get });
 	return {
-		slots, dictionaries, subscriptions,
+		slots, dictionaries, subscriptions, navigator,
+		async emit(name){for(const fn of listeners.get(name)??[])fn();await settle();},
 		mount(name) {
 			const state = { hooks: [] };
 			const root = slots.get(name)?.component({
@@ -494,12 +518,38 @@ async function settingsClient(context, initial = {}, inherited = base) {
 	render();
 	await settle();
 	return {
-		render, button, field, choose, state, mutations, subscriptions: client.subscriptions,
+		render, button, field, choose, state, mutations, form, subscriptions: client.subscriptions,
 		warning: code => descendants(render()).some(child => child.props?.code === code),
 		save: () => render().props.onSave(),
 		get reads() { return reads; }, set source(value) { source = value; },
 	};
 }
+
+test('extraction limits can be saved and reset independently of an obsolete profile option', async context => {
+	const legacy = { extractToolTrace: true };
+	const ui = await settingsClient(context, legacy);
+	assert.equal(ui.field('extractToolTrace'), undefined);
+	assert.equal(ui.render().props.state.dirty, false);
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
+	for (const name of ['maxExtractUserBytes', 'maxExtractAnswerBytes']) {
+		for (const invalid of ['0', '-1', '0.5', '', '9007199254740992']) {
+			ui.choose(name, invalid);
+			assert.equal(ui.field(name).props['aria-invalid'], true);
+			await ui.save();
+			assert.equal(ui.mutations.length, 0);
+		}
+		ui.choose(name, name === 'maxExtractUserBytes' ? '8192' : '1024');
+	}
+	await ui.save();
+	assert.deepEqual(ui.state.user, { ...legacy, maxExtractUserBytes: 8192, maxExtractAnswerBytes: 1024 });
+	ui.choose('maxExtractAnswerBytes', '1');
+	await ui.save();
+	assert.deepEqual(ui.state.user, { ...legacy, maxExtractUserBytes: 8192, maxExtractAnswerBytes: 1 });
+	await ui.button('reset');
+	assert.deepEqual(ui.state.user, legacy);
+	assert.equal(ui.field('maxExtractUserBytes').props.value, 4096);
+	assert.equal(ui.field('maxExtractAnswerBytes').props.value, 4096);
+});
 
 test('the dedicated model picker is lazy, catalog-only, and clears equal model IDs on a provider switch', async context => {
 	const ui = await settingsClient(context);
@@ -573,16 +623,153 @@ test('partial, removed and inherited model pairs remain visible until explicitly
 		{ ...base, extractProvider: 'two', extractModel: 'two/model' });
 	assert.ok(ui.warning('routeRemoved'));
 	assert.equal(ui.field('extractModel').props.value, 'missing');
-	ui.button('reset');
-	assert.equal(ui.field('extractModel').props.value, 'two/model');
+	await ui.button('reset');
+	assert.deepEqual(ui.state.user, { extractProvider: '', extractModel: '' });
+	assert.equal(ui.field('extractModel'), undefined);
+	assert.equal(ui.field('separateModel').props['aria-checked'], false);
 	assert.equal(ui.render().props.state.invalid, false);
-	ui.button('discard');
-	assert.equal(ui.field('extractModel').props.value, 'missing');
-	ui.button('reset');
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
+});
+
+test('one click restores all shipped defaults even with a custom parent, a broken route and invalid drafts', async context => {
+	const inherited = {
+		autoExtract: false, extractProvider: 'removed', extractModel: 'missing',
+		maxExtractUserBytes: 8192, maxExtractAnswerBytes: 128, autoExtractTimeoutMs: 1,
+		maxBytes: 0, maxSourceBytes: 16, maxAutoMemoryBytes: 8, recentMemoryCount: 9,
+		indexFile: 'OLD.md', projectRootMarkers: ['.custom'],
+	};
+	const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
+	for (const [name, value] of Object.entries(base)) {
+		const expected = Array.isArray(value) ? '\n          - ' + value.join('\n          - ') : ' ' + (value === '' ? "''" : String(value));
+		assert.ok(patch.includes('        ' + name + ':' + expected + '\n'), name);
+	}
+	const ui = await settingsClient(context, { recentMemoryCount: 3, extractToolTrace: true }, inherited);
+	ui.source = new Error('offline');
+	ui.subscriptions.get('connection/reset')();
+	await settle();
+	const reads = ui.reads;
+	ui.choose('maxExtractAnswerBytes', 'not valid');
+	ui.choose('projectRootMarkers', '..');
+	ui.choose('indexFile', 'not-md');
+	assert.equal(ui.render().props.state.invalid, true);
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, false);
+	await ui.button('reset');
+	assert.equal(ui.reads, reads, 'the default model follows the session without checking the failed catalog');
+	assert.equal(ui.mutations.length, 1);
+	assert.equal(ui.mutations[0].length, Object.keys(base).length);
+	assert.deepEqual(JSON.parse(JSON.stringify(ui.state.user)), { ...base, extractToolTrace: true });
+	assert.equal(ui.state.base, inherited);
+	assert.equal(ui.render().props.state.invalid, false);
+	assert.equal(ui.render().props.state.dirty, false);
+	assert.equal(ui.field('separateModel').props['aria-checked'], false);
+	assert.equal(ui.field('autoExtract').props['aria-checked'], true);
+	assert.equal(ui.field('autoLoad').props['aria-checked'], true);
+	assert.equal(findButton(ui.render(), 'discard'), undefined);
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
 	await ui.save();
-	assert.deepEqual(ui.state.user, {});
-	assert.equal(ui.field('extractProvider').props.value, 'two');
-	assert.equal(ui.field('extractModel').props.value, 'two/model');
+	assert.equal(ui.mutations.length, 1);
+});
+
+test('already effective defaults need no write even with explicit values and invalid drafts', async context => {
+	const ui = await settingsClient(context, { ...base });
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
+	await ui.button('reset');
+	ui.choose('maxExtractUserBytes', '0');
+	ui.button('separateModel');
+	assert.equal(ui.render().props.state.invalid, true);
+	await ui.button('reset');
+	assert.equal(ui.field('maxExtractUserBytes').props.value, 4096);
+	assert.equal(ui.field('separateModel').props['aria-checked'], false);
+	assert.equal(ui.render().props.state.dirty, false);
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
+	assert.equal(ui.mutations.length, 0);
+});
+
+test('a reset is revision-fenced, never writes twice and preserves edits on rejection or failure', async context => {
+	const ui = await settingsClient(context, { maxExtractAnswerBytes: 1024, recentMemoryCount: 9 });
+	ui.choose('maxExtractUserBytes', '8192');
+	const gate = Promise.withResolvers();
+	let calls = 0, sent;
+	ui.form.mutate = async (ops, revision) => {
+		calls++;
+		sent = JSON.parse(JSON.stringify({ ops, revision }));
+		return gate.promise;
+	};
+	const click = findButton(ui.render(), 'reset').props.onClick;
+	const first = click();
+	await click();
+	assert.equal(calls, 1);
+	assert.equal(sent.revision, 15);
+	assert.deepEqual(sent.ops, [
+		{ op: 'unset', path: ['maxExtractAnswerBytes'] }, { op: 'unset', path: ['recentMemoryCount'] },
+	]);
+	assert.ok(ui.render().props.state.saving);
+	assert.ok(findButton(ui.render(), 'resetting').props.disabled);
+	assert.equal(ui.field('autoExtract').props.disabled, true);
+	gate.resolve(false);
+	await first;
+	assert.equal(ui.field('maxExtractUserBytes').props.value, '8192');
+	assert.ok(descendants(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('resetFailed')));
+	ui.form.mutate = async () => { calls++; throw new Error('unavailable'); };
+	await ui.button('reset');
+	assert.equal(calls, 2);
+	assert.equal(ui.field('maxExtractUserBytes').props.value, '8192');
+	assert.equal(ui.render().props.state.saving, false);
+	ui.state.writable = false;
+	assert.ok(findButton(ui.render(), 'reset').props.disabled);
+	await ui.button('reset');
+	ui.state.writable = true;
+	ui.state.revision++;
+	assert.ok(ui.warning('configStale'));
+	assert.ok(findButton(ui.render(), 'reset').props.disabled);
+	await ui.button('reset');
+	assert.equal(calls, 2);
+});
+
+test('a reset refusal without a draft stops offering retry when another window restores defaults or locks the page', async context => {
+	for (const readOnly of [false, true]) {
+		const ui = await settingsClient(context, { maxExtractAnswerBytes: 1024 });
+		const failed = () => descendants(ui.render()).some(node => node.children.includes('resetFailed'));
+		const gate = Promise.withResolvers();
+		ui.form.mutate = () => gate.promise;
+		const pending = ui.button('reset');
+		if (readOnly) {
+			gate.resolve(false);
+			await pending;
+			assert.ok(failed());
+			ui.state.writable = false;
+		} else {
+			ui.state.user = {};
+			ui.state.value = base;
+			ui.state.revision++;
+			gate.reject(new Error('revision changed'));
+			await pending;
+		}
+		assert.equal(failed(), false);
+		assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
+		ui.state.writable = true;
+		ui.state.value = { ...base, maxExtractAnswerBytes: 8192 };
+		ui.state.revision++;
+		assert.equal(findButton(ui.render(), 'reset').props.disabled, false);
+		assert.equal(failed(), false);
+	}
+});
+
+test('reset success is only shown for accepted defaults and never resurfaces after external edits', async context => {
+	const ui = await settingsClient(context, { autoExtract: false });
+	const restored = () => descendants(ui.render()).some(node => node.children.includes('restored'));
+	await ui.button('reset');
+	assert.ok(restored());
+	ui.state.value = { ...base, autoExtract: false };
+	ui.state.user = { autoExtract: false };
+	ui.state.revision++;
+	assert.equal(restored(), false);
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, false);
+	ui.state.value = base;
+	ui.state.user = {};
+	ui.state.revision++;
+	assert.equal(restored(), false);
+	assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
 });
 
 test('only a new route or re-enabling extraction needs a catalog check to save unrelated settings', async context => {
@@ -593,11 +780,11 @@ test('only a new route or re-enabling extraction needs a catalog check to save u
 		await settle();
 		assert.ok(ui.warning('catalog-failed'));
 		ui.button('autoExtract');
-		ui.choose('maxBytes', '8192');
+		ui.choose('maxSourceBytes', '8192');
 		assert.equal(ui.render().props.state.invalid, false);
 		await ui.save();
 		assert.equal(ui.reads, 2);
-		assert.deepEqual(ui.state.user, { ...initial, autoExtract: false, maxBytes: 8192 });
+		assert.deepEqual(ui.state.user, { ...initial, autoExtract: false, maxSourceBytes: 8192 });
 		ui.button('autoExtract');
 		await ui.save();
 		assert.equal(ui.mutations.length, 1);
@@ -605,7 +792,7 @@ test('only a new route or re-enabling extraction needs a catalog check to save u
 	}
 	const fresh = await settingsClient(context);
 	fresh.button('separateModel');
-	fresh.choose('maxBytes', '8192');
+	fresh.choose('maxSourceBytes', '8192');
 	await fresh.save();
 	assert.equal(fresh.mutations.length, 0, 'cannot enable a new empty pair alongside unrelated edits');
 });
@@ -729,14 +916,14 @@ test('a provider-only model update refreshes an open picker without switching th
 test('the usage disclosure distinguishes zero and missing values and uses the host’s paired hit rate', async context => {
 	const usage = { calls: 3, inputTokens: 12000, cacheReadTokens: 8100, hitRate: .81, outputTokens: 0, incomplete: true };
 	const client = await mountedClient(context, async () => Response.json({
-		items: [], defaultCount: 5, offset: 0, totalCount: 0, counts: {}, context: { files: [], omitted: [], truncated: [] },
+		items: [], defaultCount: 5, offset: 0, total: 0, types: {}, reviews:[], context: { files: [], omitted: [], truncated: [] },
 		issues: [], extractionUsage: usage,
 	}));
 	const panel = client.mount('conversation.session.panel.section');
-	const metrics = client.mount(), stats = client.mount();
+	const stats = client.mount();
 	panel();
 	await settle();
-	const usageView = descendants(metrics(descendants(panel()).find(n => n.props?.data))).find(n => n.props?.usage);
+	const usageView = descendants(panel()).find(n => n.props?.usage);
 	const render = () => stats(usageView);
 	const control = () => descendants(render()).find(node => node.type === 'button');
 	assert.equal(control().props['aria-expanded'], false);
@@ -781,11 +968,11 @@ test('a refresh triggered by undo preserves both success feedback and conflict e
 		assert.equal(findButton(view, 'undo'), undefined);
 		if (ok) {
 			assert.ok(view.children[0].children.includes('undone'));
-			assert.deepEqual(client.delays, [3500]);
+			assert.ok(client.delays.includes(3500));
 			await client.tick(3500);
 		} else {
 			assert.ok(descendants(view).some(node => node.props?.code === 'stale'));
-			assert.deepEqual(client.delays, []);
+			assert.deepEqual(client.delays,[4000]);
 			findButton(view, 'dismiss').props.onClick();
 		}
 		assert.equal(dock(), null);
@@ -802,12 +989,14 @@ test('panel retains the last page on transient failure, follows a clamped offset
 		const start = Math.min(5, offset);
 		return Response.json({
 			items: Array.from({ length: 5 }, (_, i) => ({ id: String(start + i) })),
-			offset: start, totalCount: pages.length < 5 ? 11 : 10, defaultCount: 5, pending: pages.length === 1,
-			counts: { saved: 0, automatic: 10 }, context: { files: [], omitted: [], truncated: [] }, issues: [],
+			offset: start, total: pages.length < 5 ? 11 : 10, defaultCount: 5, pending: pages.length === 1,
+			types: {}, reviews: [], context: { files: [], omitted: [], truncated: [] }, issues: [],
 		});
 	});
 	const panel = client.mount('conversation.session.panel.section');
-	assert.equal(panel(), null);
+	const pager = client.mount();
+	const next = () => findButton(pager(descendants(panel()).find(node=>node.props?.go)),'next');
+	assert.match(JSON.stringify(panel()),/loadingMemory/u);
 	await settle();
 	await client.tick(1000);
 	const stale = descendants(panel());
@@ -815,15 +1004,15 @@ test('panel retains the last page on transient failure, follows a clamped offset
 	assert.equal(stale.filter(node => node.props?.item).length, 5);
 	await client.tick(750);
 	assert.ok(!descendants(panel()).some(node => node.props?.code === 'reconnecting'));
-	findButton(panel(), 'next').props.onClick();
+	next().props.onClick();
 	panel();
 	await settle();
-	findButton(panel(), 'next').props.onClick();
+	next().props.onClick();
 	panel();
 	await settle();
 	panel();
 	await settle();
-	assert.equal(findButton(panel(), 'next').props.disabled, true);
+	assert.equal(next().props.disabled, true);
 	assert.deepEqual(pages, [0, 0, 0, 5, 10, 5]);
 	findButton(panel(), 'refresh').props.onClick();
 	panel();
@@ -845,7 +1034,7 @@ test('a panel recovers from an incomplete Host response and its row controls use
 		}
 		if (!reads++) return Response.json({ items: [item] });
 		return Response.json({
-			items: [item], offset: 0, totalCount: 1, defaultCount: 5, counts: { saved: 0, automatic: 1 },
+			items: [item], offset: 0, total: 1, defaultCount: 5, types:{}, reviews:[],
 			context: { files: [], omitted: [], truncated: [] }, issues: [],
 		});
 	}, { useClipboardCopy: text => ({ onCopy: () => { copied = text; } }) });
@@ -856,11 +1045,10 @@ test('a panel recovers from an incomplete Host response and its row controls use
 	assert.ok(findButton(panel(), 'retry'));
 	await client.tick(750);
 	const render = () => row(descendants(panel()).find(node => node.props?.item));
-	descendants(render()).find(node => node.props?.['data-row-part'] === 'body').props.onClick();
+	await descendants(render()).find(node => node.props?.className === 'disclosure').props.onClick();
 	findButton(render(), 'copyItem').props.onClick();
-	assert.equal(copied, item.text);
-	await findButton(render(), 'more').props.onClick();
-	assert.ok(descendants(render()).some(node => node.type === 'pre' && node.children[0] === 'Run pnpm test'));
+	assert.equal(copied, item.text+'\n\nRun pnpm test');
+	assert.ok(descendants(render()).some(node => node.props?.className === 'topic' && node.children[0] === 'Run pnpm test'));
 	findButton(render(), 'remove').props.onClick();
 	assert.equal(findButton(render(), 'cancel').props.autoFocus, true);
 	findButton(render(), 'cancel').props.onClick();
@@ -872,4 +1060,587 @@ test('a panel recovers from an incomplete Host response and its row controls use
 	findButton(render(), 'confirm').props.onClick();
 	await settle();
 	assert.deepEqual(posts[1], { action: 'delete', id: 'snapshot' });
+});
+
+function panelResponse(changes = {}) {
+	return Response.json({
+		items: [],
+		reviews: [],
+		types: { Character: 0, project: 0, experience: 0, reference: 0 },
+		total: 0,
+		defaultCount: 5,
+		offset: 0,
+		issues: [],
+		context: { total: 0, count: 0, limit: 256, files: [], omitted: [], truncated: [], bytes: 0 },
+		pendingReviewCount: 0,
+		profile: 'profile-one',
+		...changes,
+	});
+}
+
+test('the Session header and keyed trailing count work even without the dock and share one reader', async (t) => {
+	let calls = 0;
+	const ui = await mountedClient(t, async () => {
+		calls++;
+		return Response.json({ pendingReviewCount: 2, updates: [], pending: false, stamp: 'r1' });
+	});
+	const count = ui.slots.get('conversation.session.panel.section.actions');
+	const header = ui.slots.get('conversation.session.header.utilities');
+	assert.equal(count.options.key, 'project-memory');
+	assert.equal(header.options.id, 'project-memory-reviews');
+	const props = { sessionId: 's', useProjection: () => '/a', t: (k) => k };
+	const review = ui.mount(),
+		summary = ui.mount();
+	const countEl = count.component(props);
+	const headerEl = header.component(props);
+	const headerButton = headerEl.type(headerEl.props);
+	assert.equal(summary(countEl), null);
+	assert.equal(review(headerButton), null);
+	await settle();
+	assert.equal(calls, 1);
+	assert.ok(
+		descendants(summary(countEl)).some((v) => v.props?.role === 'status' && v.props?.['aria-label'] === 'reviewTitle')
+	);
+	assert.ok(findButton(review(headerButton), 'reviewTitle'));
+	await ui.tick(4000);
+	assert.equal(calls, 2);
+	assert.deepEqual(ui.delays, [4000]);
+	assert.notEqual(headerButton.props.key, count.component({ ...props, useProjection: () => '/b' }).props.key);
+});
+
+test('a review event never displays a saved banner, and rate-limited checks remain active while paused', async () => {
+	const dock = await pollingDock([
+		{ now: 100, updates: [{ at: 90, turn: 1, changes: ['review'] }], enabled: false, pendingReviewCount: 1 },
+		{ now: 120, updates: [{ at: 101, turn: 2, changes: ['review', 'added'] }], enabled: false, pendingReviewCount: 1 },
+	]);
+	assert.ok(!dock.render());
+	assert.deepEqual(dock.timers, [4000]);
+	await dock.tick();
+	assert.match(JSON.stringify(dock.render()), /New memories saved/u);
+	dock.dispose();
+});
+
+test('review actions distinguish update, rejection, recheck, missing targets and owner deletion', async (t) => {
+	const posts = [];
+	let card = {
+		id: 'version1',
+		key: 'deadline',
+		current: { text: '25' },
+		proposed: { text: '29', type: 'project' },
+		op: 'update',
+		state: 'ready',
+	};
+	const ui = await mountedClient(t, async (url, options) => {
+		if (options.method === 'POST') {
+			posts.push(JSON.parse(options.body));
+			return Response.json({ changed: true });
+		}
+		return panelResponse({ reviews: [card], pendingReviewCount: 1, paused: true });
+	});
+	const panel = ui.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	const decisions = ui.mount();
+	const list = () => decisions(descendants(panel()).find((n) => n.type?.name === 'Decisions'));
+	const decision = descendants(list()).find((n) => n.type?.name === 'Decision');
+	const row = ui.mount();
+	const show = (fields) => row({ ...decision, props: { ...decision.props, row: { ...card, ...fields } } });
+	assert.ok(findButton(show({}), 'accept'));
+	assert.ok(findButton(show({}), 'keep'));
+	assert.ok(findButton(show({ state: 'changed' }), 'recheck'));
+	assert.ok(!findButton(show({ state: 'changed' }), 'accept'));
+	assert.ok(findButton(show({ state: 'missing' }), 'acceptNew'));
+	assert.ok(findButton(show({ op: 'delete' }), 'confirm'));
+	assert.equal(findButton(show({ op: 'delete', state: 'missing' }), 'acceptNew'), undefined);
+	const pair = { alternative: { type: 'project', text: '30', op: 'update' } };
+	assert.equal(show(pair), null);
+	assert.equal(show({ ...pair, state: 'changed' }), null);
+	assert.equal(show({ state: 'protected' }), null);
+	for (const fields of [{}, { state: 'changed' }, { state: 'missing' }, { op: 'delete' }]) {
+		const view = descendants(show(fields));
+		assert.equal(view.filter((n) => n.type === 'button').length, 2);
+		assert.equal(
+			view.some((n) => n.type === 'input' || n.type === 'textarea' || n.props?.role === 'radiogroup'),
+			false
+		);
+	}
+	const comparable = show({
+		current: { text: '29', type: 'experience', detail: 'original-body' },
+		proposed: { text: '29', type: 'project', detail: 'new-body' },
+	});
+	const compared = JSON.stringify(descendants(comparable).find((n) => n.type === 'dl'));
+	assert.match(compared, /original-body/u);
+	assert.match(compared, /new-body/u);
+	assert.match(compared, /experience/u);
+	await findButton(show({}), 'accept').props.onClick();
+	assert.deepEqual(posts, [{ action: 'accept', id: 'version1' }]);
+});
+
+test('collapsing the queue preserves its count and new revisions reopen it without stealing focus', async (t) => {
+	const cards = Array.from({ length: 10 }, (_, i) => ({ id: String(i) }));
+	const ui = await mountedClient(t, async () => panelResponse({ reviews: cards, pendingReviewCount: 10 }));
+	const panel = ui.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	const mount = ui.mount();
+	const view = descendants(panel()).find((n) => n.type?.name === 'Decisions');
+	const render = () => mount(view);
+	assert.match(JSON.stringify(render()), /full/u);
+	descendants(render())
+		.find((n) => n.type === 'button')
+		.props.onClick();
+	assert.ok(!descendants(render()).some((n) => n.props?.row));
+	assert.ok(!JSON.stringify(render()).includes('autoFocus'));
+	view.props.data.reviews[0].id = 'revised';
+	assert.equal(descendants(render()).filter((n) => n.props?.row).length, 10);
+});
+
+async function versionPanel(t, options = {}) {
+	const calls = [];
+	const storage = options.storage ?? new Map();
+	const api = {
+		listBundles: async () => {
+			calls.push('bundles');
+			return {
+				ok: true,
+				value: [
+					{
+						name: pkg.name,
+						update: 'registry',
+						availability: 'profile',
+						version: pkg.version,
+						enabled: true,
+						...options.bundle,
+					},
+				],
+			};
+		},
+		listVersions: async (name, fields) => {
+			calls.push('versions');
+			assert.equal(name, pkg.name);
+			assert.equal(JSON.stringify(fields), '{}');
+			if (options.error) throw new Error('offline');
+			return {
+				ok: true,
+				value: {
+					status: 'listed',
+					installed: pkg.version,
+					versions: options.versions ?? [
+						{ version: '1.2.0', bundle: true, incompatible: {} },
+						{ version: '1.1.1', bundle: true, deprecated: 'old' },
+						{ version: '1.1.0-rc.2', bundle: true, prerelease: true },
+						{ version: '1.0.1', bundle: false },
+						{ version: '0.8.1', bundle: true },
+					],
+				},
+			};
+		},
+		updateBundle: () => assert.fail('must not update automatically'),
+	};
+	const extras = {
+		api,
+		online: options.online ?? true,
+		storage: { getItem: (key) => storage.get(key) ?? null, setItem: (k, v) => storage.set(k, v) },
+		get: (name) => (name === 'pluginNavigation' ? { openBundle: (pkg) => calls.push(pkg) } : undefined),
+	};
+	const ui = await mountedClient(
+		t,
+		async () => panelResponse({ profile: options.profile ?? 'profile-one' }),
+		{},
+		undefined,
+		extras
+	);
+	const panel = ui.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	const view = descendants(panel()).find((n) => n.type?.name === 'Upgrade');
+	const mount = ui.mount();
+	view.props.t = (key, values) => key + ' ' + (values?.version ?? '');
+	const show = () => mount(view);
+	show();
+	await settle();
+	return { show, calls, storage, ui };
+}
+test('an eligible compatible upgrade appears once per profile, links to native management and exposes no note content', async (t) => {
+	const first = await versionPanel(t);
+	assert.match(JSON.stringify(first.show()), /0\.8\.1/u);
+	assert.doesNotMatch(JSON.stringify(first.show()), /1\.2\.0|rc\.2|1\.1\.1/u);
+	findButton(first.show(), 'managePlugin ').props.onClick();
+	assert.deepEqual(first.calls, ['bundles', 'versions', pkg.name]);
+	const repeated = await versionPanel(t, { storage: first.storage });
+	assert.deepEqual(repeated.calls, ['bundles']);
+	assert.equal(repeated.show(), null);
+	const other = await versionPanel(t, { storage: first.storage, profile: 'profile-two' });
+	assert.ok(findButton(other.show(), 'ignore '));
+	findButton(other.show(), 'ignore ').props.onClick();
+	assert.equal(other.show(), null);
+	for (const value of first.storage.values()) assert.doesNotMatch(value, /session|\.md|owner|proposal|deadline/iu);
+});
+
+for (const [name, options, calls] of [
+	['offline', { online: false }, []],
+	['unreachable registry', { error: true }, ['bundles', 'versions']],
+	['pinned git source', { bundle: { update: 'git' } }, ['bundles']],
+	['local folder', { bundle: { update: undefined } }, ['bundles']],
+	['read-only profile', { bundle: { readOnlyReason: 'disabled' } }, ['bundles']],
+	['shipped bundle', { bundle: { availability: 'installation' } }, ['bundles']],
+])
+	test('version reminders skip ' + name, async (t) => {
+		const panel = await versionPanel(t, options);
+		assert.deepEqual(panel.calls, calls);
+		assert.equal(panel.show(), null);
+	});
+
+test('stable upgrades use numeric ordering and are acknowledged only by the owner', async (t) => {
+	const versions = (list) => list.map((version) => ({ version, bundle: true }));
+	const old = await versionPanel(t, { versions: versions(['0.7.9', '0.8.0', '0.08.1', '1.0.0-alpha.2']) });
+	assert.equal(old.show(), null);
+	const storage = new Map([
+		['dsh.projectMemory.versions.v1.profile-one.' + pkg.version, JSON.stringify({ at: Date.now(), version: '0.7.2' })],
+	]);
+	const first = await versionPanel(t, { storage, versions: versions(['0.9.9', '0.7.2', '0.10.2', '0.8.1']) });
+	assert.match(JSON.stringify(first.show()), /0\.10\.2/u);
+	assert.equal(storage.has('dsh.projectMemory.versions.v1.profile-one.seen'), false);
+	const again = await versionPanel(t, { storage });
+	assert.match(JSON.stringify(again.show()), /0\.10\.2/u);
+	findButton(again.show(), 'ignore ').props.onClick();
+	const dismissed = await versionPanel(t, { storage });
+	assert.equal(dismissed.show(), null);
+});
+
+test('coming online and a retry after a failed registry query do not wait a day', async (t) => {
+	for (const options of [{ online: false }, { error: true }]) {
+		const panel = await versionPanel(t, options);
+		assert.equal(panel.show(), null);
+		assert.equal(panel.storage.size, 0);
+		options.error = false;
+		panel.ui.navigator.onLine = true;
+		await panel.ui.emit('online');
+		assert.match(JSON.stringify(panel.show()), /0\.8\.1/u);
+		const calls = panel.calls.length;
+		await panel.ui.emit('online');
+		assert.equal(panel.calls.length, calls);
+	}
+});
+
+test('consecutive expansions have independent reads, local retries and UTF-8 editor feedback', async (t) => {
+	const requests = new Map();
+	const items = ['one', 'two'].map((id) => ({ id, key: id, text: 'First ' + id, type: 'project', hasDetail: true }));
+	const client = await mountedClient(
+		t,
+		async (url, opt) => {
+			if (opt.method !== 'POST') return panelResponse({ items, total: 2 });
+			const { action, id } = JSON.parse(opt.body);
+			assert.equal(action, 'detail');
+			const { promise, resolve } = Promise.withResolvers();
+			requests.set(id, resolve);
+			return promise;
+		},
+		{ useClipboardCopy: () => ({}) }
+	);
+	const panel = client.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	const rows = descendants(panel())
+		.filter((n) => n.type?.name === 'MemoryRow')
+		.map((view) => {
+			const mount = client.mount();
+			return () => mount(view);
+		});
+	const open = (render) =>
+		descendants(render())
+			.find((n) => n.props?.className === 'disclosure')
+			.props.onClick();
+	assert.doesNotMatch(JSON.stringify(rows[0]()), /unknown/u);
+	const first = open(rows[0]),
+		second = open(rows[1]);
+	assert.deepEqual([...requests.keys()], ['one', 'two']);
+	requests.get('two')(Response.json({ detail: 'second body' }));
+	await second;
+	assert.match(JSON.stringify(rows[1]()), /second body/u);
+	assert.equal(findButton(rows[1](), 'copyItem').props.disabled, false);
+	requests.get('one')(Response.json({}, { status: 503 }));
+	await first;
+	assert.equal(findButton(rows[0](), 'copyItem').props.disabled, true);
+	const retry = findButton(rows[0](), 'retry').props.onClick();
+	requests.get('one')(Response.json({ detail: 'first body' }));
+	await retry;
+	assert.match(JSON.stringify(rows[0]()), /first body/u);
+	findButton(rows[0](), 'edit').props.onClick();
+	const editor = client.mount();
+	const render = () => editor(descendants(rows[0]()).find((n) => n.type?.name === 'Editor'));
+	const input = (type, index = 0) => descendants(render()).filter((n) => n.type === type)[index].props;
+	const save = () => findButton(render(), 'save');
+	assert.equal(input('textarea', 1).value, 'first body');
+	input('textarea').onChange({ target: { value: '汉'.repeat(129) } });
+	assert.equal(save().props.disabled, true);
+	input('textarea').onChange({ target: { value: '汉'.repeat(128) } });
+	assert.equal(save().props.disabled, false);
+	input('input').onChange({ target: { value: 'bad key' } });
+	assert.equal(save().props.disabled, true);
+	input('input').onChange({ target: { value: '新_标题' } });
+	input('textarea', 1).onChange({ target: { value: '🔥'.repeat(1025) } });
+	assert.equal(save().props.disabled, true);
+	input('textarea', 1).onChange({ target: { value: '🔥'.repeat(1024) } });
+	assert.equal(save().props.disabled, false);
+	input('textarea').onChange({ target: { value: 'first\nsecond' } });
+	assert.equal(save().props.disabled, true);
+});
+
+test('parent search resets cancel the old query and clear is immediate', async (t) => {
+	const client = await mountedClient(t, async () =>
+		panelResponse({
+			total: 1,
+			types: { project: 1 },
+			items: [{ id: 'one' }],
+			context: { total: 1, files: [], omitted: [], truncated: [] },
+		})
+	);
+	const panel = client.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	const view = descendants(panel()).find((n) => n.type?.name === 'Search');
+	const search = client.mount();
+	const updates = [];
+	view.props.change = (v) => updates.push(v);
+	const render = () => search(view);
+	const field = () => descendants(render()).find((n) => n.type === 'input').props;
+	field().onChange({ target: { value: 'ab' } });
+	assert.ok(client.delays.includes(250));
+	view.props.value = 'remote';
+	render();
+	assert.equal(field().value, 'remote');
+	assert.ok(!client.delays.includes(250));
+	field().onChange({ target: { value: 'latest' } });
+	await client.tick(250);
+	findButton(render(), 'clearSearch').props.onClick();
+	assert.deepEqual(updates, ['latest', '']);
+	assert.ok(!client.delays.includes(250));
+});
+
+
+test('startup, backup failures and old inbox counts never produce an attention badge', async (t) => {
+	let status = { migrationReview: 2, pendingReviewCount: 0, pending: false, updates: [] };
+	const ui = await mountedClient(t, async () => Response.json(status));
+	const props = { sessionId: 's', useProjection: () => '/a', t: (k) => k };
+	const badge = ui.slots.get('conversation.session.panel.section.actions').component(props);
+	const render = ui.mount();
+	render(badge);
+	await settle();
+	assert.equal(render(badge), null);
+	for (const issue of ['backup-failed', 'migration-busy', 'migration-unsafe']) {
+		status = { ...status, issue };
+		await ui.tick(4000);
+		assert.equal(render(badge), null);
+	}
+	status = { ...status, pendingReviewCount: 1 };
+	await ui.tick(4000);
+	assert.match(JSON.stringify(render(badge)), /reviewTitle/u);
+	assert.doesNotMatch(
+		JSON.stringify(descendants(render(badge)).find((n) => n.props?.role === 'status')),
+		/archive|migration|organizing/u
+	);
+});
+
+test('length notices update an idle right panel without an alert, attention badge, retry or saved banner', async (t) => {
+	let extractionNotice, extractionLimitBytes;
+	const ui = await mountedClient(t, async (url, options) => {
+		assert.notEqual(options.method, 'POST');
+		if (url.includes('updates=1')) {
+			return Response.json({ stamp: 'same-revision', updates: [], pending: false, pendingReviewCount: 0, extractionNotice, extractionLimitBytes });
+		}
+		return panelResponse({ extractionNotice, extractionLimitBytes });
+	});
+	const props = { sessionId: 'demo', useProjection: () => 'repo', t: (k) => k };
+	const badge = ui.slots.get('conversation.session.panel.section.actions').component(props);
+	const header = ui.slots.get('conversation.session.header.utilities').component(props);
+	const section = ui.slots.get('conversation.session.panel.section').component({
+		...props, useSession: read => read({ running: false }),
+		t: (key, vars) => vars?.limit ? [key, vars.limit].join(' ') : key,
+	});
+	const renderPanel = ui.mount();
+	const panel = () => renderPanel(section);
+	const renderBadge = ui.mount(), renderHeader = ui.mount();
+	const attention = header.type(header.props);
+	panel();
+	renderBadge(badge);
+	renderHeader(attention);
+	await settle();
+	for (const [code, bytes, expected] of [
+		['user-too-long', 4096, '4 KiB'], ['user-too-long', 8192, '8 KiB'],
+		['answer-too-long', 4097, '4,097 B'], ['answer-too-long', 3, '3 B'], [],
+	]) {
+		extractionLimitBytes = bytes;
+		extractionNotice = code;
+		await ui.tick(4000);
+		panel(); // The changed status invalidates the panel, triggering its read effect.
+		await settle();
+		const view = panel();
+		const notices = descendants(view).filter((n) => n.props?.className === 'notice' && n.props?.role === 'status');
+		assert.equal(notices.length, code ? 1 : 0);
+		if (code) {
+			assert.deepEqual(notices[0].children, [code + ' ' + expected]);
+			assert.match(ui.dictionaries.zh[code], /\{limit\}.*截断/u);
+			assert.match(ui.dictionaries.en[code], /\{limit\}/u);
+			assert.equal(notices[0].props.autoFocus, undefined);
+		}
+		assert.ok(!descendants(view).some((n) => n.props?.role === 'alert'));
+		assert.equal(findButton(view, 'retryReview'), undefined);
+		assert.equal(renderBadge(badge), null);
+		assert.equal(renderHeader(attention), null);
+	}
+	assert.match(ui.dictionaries.zh['user-too-long'], /跳过自动提取/u);
+	assert.match(ui.dictionaries.zh['answer-too-long'], /只从你的消息中提取/u);
+	const dock = await pollingDock([{ now: 100, updates: [], pendingReviewCount: 0, extractionNotice: 'user-too-long' }]);
+	assert.ok(!dock.render());
+	dock.dispose();
+});
+
+async function migrationView(t, info) {
+	const posts = [],
+		requests = [];
+	const ui = await mountedClient(
+		t,
+		async (url, options) => {
+			if (options.method === 'POST') {
+				posts.push(JSON.parse(options.body));
+				if (posts.at(-1).action === 'open-backup')
+					return Response.json({ opened: false, directory: '/backup/project' });
+				return Response.json({ changed: true });
+			}
+			requests.push(url);
+			return panelResponse({ version: 'abc', migration: info });
+		},
+		{ useClipboardCopy: () => ({}) }
+	);
+	const panel = ui.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	const migration = ui.mount();
+	const render = (version = 'abc') => {
+		const node = descendants(panel()).find((n) => n.type?.name === 'Migration');
+		return migration({ ...node, props: { ...node.props, data: { ...node.props.data, version } } });
+	};
+	const toggle = () =>
+		descendants(render())
+			.find((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined)
+			.props.onClick();
+	return { render, toggle, posts, requests, panel, mount: ui.mount };
+}
+
+const successInfo = {
+	backup: 'generation-A',
+	preview: false,
+	count: 3,
+	imported: 1,
+	merged: 1,
+	archived: 1,
+	zip: { name: 'original.zip', fileCount: 1 },
+};
+
+test('migration progress and a completed upgrade never open a notice, question or entry form', async (t) => {
+	const busy = await migrationView(t, { preview: true, phase: 'backing-up' });
+	assert.equal(busy.render(), null);
+	const { render, panel, toggle, requests, posts } = await migrationView(t, successInfo);
+	assert.equal(
+		descendants(panel()).some((n) => n.type?.name === 'UpgradeMessage'),
+		false
+	);
+	assert.equal(descendants(render()).filter((n) => n.type === 'button').length, 1);
+	assert.match(JSON.stringify(render()), /backupRecovery/u);
+	assert.doesNotMatch(JSON.stringify(render()), /migrationDone|original.zip|reportOffset|rollback/u);
+	assert.equal(
+		requests.some((url) => String(url).includes('reportOffset')),
+		false
+	);
+	toggle();
+	const open = render();
+	assert.ok(findButton(open, 'open-backup'));
+	assert.ok(findButton(open, 'rollback'));
+	assert.match(JSON.stringify(open), /migrationDone/u);
+	const recoveryText = descendants(open)
+		.flatMap((n) => n.children)
+		.filter((value) => typeof value === 'string');
+	assert.ok(!recoveryText.includes('original.zip'));
+	assert.ok(!recoveryText.includes('upgradeRestore'));
+	assert.equal(
+		descendants(open).some((n) => ['input', 'textarea', 'select', 'form'].includes(n.type)),
+		false
+	);
+	assert.deepEqual(posts, []);
+	toggle();
+	assert.doesNotMatch(JSON.stringify(render()), /original.zip|migrationDone/u);
+});
+
+test('backup path fallback is selectable text with a copy button and no entry field', async (t) => {
+	const { render, toggle, mount } = await migrationView(t, successInfo);
+	toggle();
+	await findButton(render(), 'open-backup').props.onClick();
+	const folder = descendants(render()).find((n) => n.type?.name === 'FolderPath');
+	const fallback = mount()(folder);
+	assert.ok(findButton(fallback, 'copy'));
+	assert.equal(
+		descendants(fallback).some((n) => n.type === 'input'),
+		false
+	);
+	assert.deepEqual(Array.from(descendants(fallback).find((n) => n.type === 'code').children), ['/backup/project']);
+	assert.ok(findButton(render(), 'open-backup'));
+});
+
+test('rollback offers two actions, defaults to cancel, and is bound to the displayed version', async (t) => {
+	const { render, toggle, posts } = await migrationView(t, successInfo);
+	toggle();
+	findButton(render(), 'rollback').props.onClick();
+	assert.equal(findButton(render(), 'cancel').props.autoFocus, true);
+	const prompt = descendants(render()).find((n) => n.props?.className === 'confirm-box');
+	assert.equal(descendants(prompt).filter((n) => n.type === 'button').length, 2);
+	prompt.props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+	assert.deepEqual(posts, []);
+	assert.ok(!findButton(render(), 'cancel'));
+	findButton(render(), 'rollback').props.onClick();
+	assert.doesNotMatch(JSON.stringify(render('def')), /rollbackHelp/u);
+	findButton(render('def'), 'rollback').props.onClick();
+	await findButton(render('def'), 'rollback').props.onClick();
+	assert.deepEqual(posts, [{ action: 'rollback', id: 'def' }]);
+});
+
+test('a broken restored library keeps a quiet backup link without an invalid retry', async (t) => {
+	const { render, toggle } = await migrationView(t, {
+		preview: true,
+		rolledBack: true,
+		issue: 'migration-mixed',
+		zip: { name: 'legacy.zip' },
+		preservedZip: { name: 'current.zip' },
+	});
+	assert.doesNotMatch(JSON.stringify(render()), /migration-mixed|open-backup/u);
+	toggle();
+	const view = render();
+	assert.match(JSON.stringify(view), /migration-mixed/u);
+	assert.match(JSON.stringify(view), /current.zip/u);
+	assert.ok(findButton(view, 'open-backup'));
+	assert.doesNotMatch(JSON.stringify(view), /upgradeRetry|migrationHelp/u);
+});
+
+test('damaged history has an on-demand explanation without rollback or a loading indicator', async (t) => {
+	const { render, toggle } = await migrationView(t, { ...successInfo, historyUnavailable: true });
+	assert.doesNotMatch(JSON.stringify(render()), /historyUnavailable/u);
+	toggle();
+	const view = render();
+	assert.match(JSON.stringify(view), /historyUnavailable/u);
+	assert.ok(!findButton(view, 'rollback'));
+	assert.ok(findButton(view, 'open-backup'));
+	assert.ok(!descendants(view).some((n) => n.type?.name === 'Destinations'));
+});
+
+test('a legacy rollback with only the current generation ZIP always has a path to that backup', async (t) => {
+	const { render, toggle, posts } = await migrationView(t, {
+		preview: true,
+		rolledBack: true,
+		id: 'ready',
+		preservedZip: { name: 'current.zip' },
+	});
+	toggle();
+	assert.match(JSON.stringify(render()), /current.zip/u);
+	await findButton(render(), 'open-backup').props.onClick();
+	assert.deepEqual(posts, [{ action: 'open-backup' }]);
 });

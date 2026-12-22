@@ -11,7 +11,7 @@ const remote = pkg.homepage.split('#')[0] + '/blob/main/';
 test('both npm overviews link directly to published guides with matching language, anchors and return paths', async () => {
 	const files = (await readdir(new URL('docs/', root))).filter(name => name.endsWith('.md')).map(name => 'docs/' + name);
 	const pages = new Map(await Promise.all(['README.md', 'README.en.md', ...files].map(async file => [file, await read(file)])));
-	assert.ok(pkg.files.includes('docs/*.md'));
+	assert.deepEqual(pkg.files.filter(path => path.startsWith('docs/')).sort(), files.sort());
 	const chinese = file => file.endsWith('.zh.md') || file === 'README.md';
 	for (const [file, source] of pages) {
 		const home = file.startsWith('README');
@@ -58,7 +58,7 @@ test('documented examples use the actual tool commands and all public settings w
 		assert.deepEqual(documented.sort(), commands.sort());
 		const config = await read('docs/configuration' + suffix);
 		const sample = /```yaml\r?\n([\s\S]+?)```/u.exec(config)[1];
-		const entries = [...sample.matchAll(/^    (\w+): (.+)$/gmu)];
+		const entries = [...sample.matchAll(/^ {4}(\w+): (.+)$/gmu)];
 		assert.deepEqual(entries.map(([, key]) => key).sort(), expected);
 		for (const [, key, value] of entries) {
 			if (key === 'projectRootMarkers') {

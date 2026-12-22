@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createExtractionUsage } from '../lib/extraction-usage.js';
 
+test('idle usage history is bounded, active calls survive and repeated completions are harmless', () => {
+	const usage = createExtractionUsage();
+	const finish = usage.begin('running');
+	for(let i=0;i<1030;i++)usage.begin('s'+i)();
+	assert.equal(usage.snapshot('s0').calls,0);
+	assert.equal(usage.snapshot('s1029').calls,1);
+	assert.equal(usage.snapshot('running').inFlight,1);
+	finish({inputTokens:12,outputTokens:1,cacheReadTokens:0});
+	finish({inputTokens:45,outputTokens:2,cacheReadTokens:10});
+	assert.equal(usage.snapshot('running').inputTokens,12);
+	assert.equal(usage.snapshot('running').inFlight,undefined);
+});
+
 test('out-of-order completions keep in-flight counts separate and only pair known cache reads with input', () => {
 	const usage = createExtractionUsage();
 	const one = usage.begin('a'), two = usage.begin('a'), three = usage.begin('a');

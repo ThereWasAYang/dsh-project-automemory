@@ -1,50 +1,64 @@
-# Automatic extraction and semantic review
+# Extraction and semantic review
 
-[Back to the overview](../README.en.md) · [中文](extraction.zh.md) · [Usage](memory.md#extraction-usage) · [Model selection](configuration.md#model-selection)
+[Overview](../README.en.md) · [中文](extraction.zh.md) · [Session panel](memory.md#session-panel) · [Model selection](configuration.md#model-selection)
 
 ## When the model runs
 
-An ordinary completed turn normally triggers one background request. The model looks for adopted designs, conventions, verified commands and recurring pitfalls useful in future sessions. One-off tasks, tentative plans and chatter usually do not qualify. Extraction skips subagents, cancellations, failures, truncated replies, working directory changes, detected credentials and requests to avoid remembering a turn.
+**During the conversation**, the main model can call `memory save` on its own. The tool registers a static system instruction for experience. The project index arrives separately as a context reminder. Saves start with local validation and may call a reviewer to compare existing facts or workspace rules.
 
-A `memory` write suppresses extraction from that turn’s conversation. A successful `save`, file creation, insertion, replacement or move into the explicit index may trigger its own semantic review if there are notes to compare. The write finishes first. Review compares notes only. Using `save` to update just the details of an unchanged topic and summary does not trigger a review on its own. Viewing or searching files does not suppress normal extraction.
+**After a completed turn**, background extraction is on by default. A separate call uses the real user message and final response in the main conversation to propose up to three facts. It normally follows the session model. You can select a separate route. A one-shot headless host waits for submitted checks to finish or time out before exit.
 
-Disabling automatic extraction and review or pausing the session stops both kinds of requests. `save` can still combine canonical copies with identical keys and text. Other semantic conflicts wait for review to avoid deleting independent facts based on a shared label.
+The plugin distinguishes `memory` reads from writes to avoid duplicate extraction. Reads still allow extraction. After a save, supplementary extraction is limited to independent, unprocessed lines. It always omits the reply, including on retry. Deletions, forget requests, opt-outs and pausing suppress it. Supplements, comparison batches and retries can increase model use. Turning off automatic extraction or pausing a session stops auxiliary requests. The main model can still save with local checks, which have limited paraphrase detection.
+
+## How experience is recorded
+
+The main model judges attempts within one task. If two attempts at the same problem fail and the third succeeds, it should verify the result and call `memory save` with `type="experience"`. The same applies to later successes. **Keep the problem and its solution in one note.** The one-line description covers both so that the index alone offers a useful answer. Details may include conditions, steps, verification and relevant failed approaches.
+
+| Field | Example |
+| --- | --- |
+| Topic `key` | Device-disconnects |
+| Description `text` | When the device keeps disconnecting, wait for clock synchronization before the handshake to restore stable transfers. |
+| Body `detail` | The handshake began before the clock synchronized. Packet size and retry interval changes were ineffective. Waiting for clock sync before the handshake worked for three consecutive cycles. |
+
+Diagnostic steps, repeated checks and attempts on unrelated problems do not add up. Skip unresolved issues, uncertain counts and opt-outs. User corrections and explicitly confirmed approaches have no attempt threshold. A person's skill level belongs to Character.
+
+This behavior depends on the main model's available context and instruction following. It needs no retry counter or separate extraction call. Background extraction handles corrections and user-confirmed approaches without guessing attempt counts from the final answer.
 
 ## Priority
 
-**Applicable workspace conventions (such as `AGENTS.md`) > explicit notes > automatic notes**. The newer version wins within one source. The model compares meaning and scope. The plugin validates the relationships and references before choosing the winner. “This repository uses npm” conflicts with “This repository moved to pnpm.” A pnpm frontend and a uv backend can coexist under the same topic.
+Applicable workspace instructions take precedence. Saved facts remain in effect over unresolved proposals. Both entry points have equal standing. Repeating a fact leaves timestamps unchanged. Independent facts may be added straight away. Changes in the same scope and deletion requests require owner approval. Different customers, modules or people may have different rules.
 
-| New fact | Conflicting history | Result |
+| Category | What belongs here | Example |
 | --- | --- | --- |
-| Automatic | Explicit note or applicable workspace rule | Discard the proposal and keep the rule |
-| Automatic | Automatic | Save the new version and retire the replaced fact |
-| Explicit | Automatic | Keep the explicit note and remove the conflicting automatic one |
-| Explicit | Explicit | Keep the newest explicit fact and protect complex Markdown. A completed turn also gets a replacement notice below the reply |
+| `Character` | People, relationships, skill levels and preferences | “My wife likes purple” belongs to the wife. Unknown project relevance is sufficient. Skip on relevance grounds only when explicitly unrelated |
+| `experience` | Corrections, confirmed approaches and verified lessons from repeated attempts | “Leading with the risks worked well. Keep doing that in reviews” |
+| `project` | Work, deadlines and rationale absent from the repository | “The old endpoint must stay until the customer completes certification” |
+| `reference` | Stable pointers outside the project | Customer acceptance guide or external work board |
 
-Equivalent facts follow the same priority without a conflict notice. Scoped workspace rules can veto proposals without permanently removing existing project notes. Explicit recency tracks edit positions, including corrections inserted at the top. Ambiguous historical order preserves existing explicit facts. Retiring an automatic fact with no replacement requires a verbatim quote from the current user message. Age alone never expires a note.
+Exclude opt-outs, hypothetical examples, guesses, credentials and sensitive identity or medical data. Skip facts recoverable from the workspace, Git or applicable `AGENTS.md`, including directory structure, ordinary file paths and committed fixes. Keep extra rationale. The plugin uses the current exchange, host-provided rules and model judgment. Recognition of every paraphrase or private detail cannot be guaranteed.
 
 ## What gets sent
 
-Extra model calls may incur charges. Each request uses the session ID and sends a separate payload without replaying the entire conversation. [Model selection](configuration.md#model-selection) determines the recipient.
+Background extraction measures the user’s messages and the final assistant reply separately. The [two limits are configurable](configuration.md#extraction-limits) and default to **4 KiB (4,096 UTF-8 bytes)** each, inclusive. Newlines joining visible text blocks and multiple user messages in one turn count toward this limit. Cutting out a qualification or negation could reverse the meaning, so long fields are never spliced together.
 
-- User text and the final visible answer are each limited to 4,096 UTF-8 bytes, keeping both ends of long passages. Review also compares workspace conventions loaded by DSH, recognized paragraphs and list items in the explicit index, and automatic summaries. Suspected credentials in active workspace rules suppress conversation extraction.
-- Reviews of explicit edits compare notes only, including the previous wording of directly replaced entries. Metadata, comments, fenced code and suspected credentials are filtered. Generated detail links become a presence flag. Requests omit topic bodies, raw tool output, attachments, reasoning blocks and callable tools.
-- `extractToolTrace` is off by default. When enabled, conversation extraction may include up to 2 KiB of verification summaries. These can contain test, build or lint commands, package names, relative paths, environment variable names, outcomes and recognized error codes. Unknown arguments, emails, connection strings, suspected credentials and background tasks are skipped. Silent commands need an explicit successful exit code. Variable values are excluded. Explicit edit reviews omit these summaries.
+| Completed turn | What happens |
+| --- | --- |
+| User input exceeds its limit | Skip background extraction, including supplements. Show one notice even when the reply is also over the limit |
+| User input fits and the final reply exceeds its limit | Omit the entire reply, including on retry. Extract only explicit facts from the user, without guessing missing context |
+| Both fields fit | Normal extraction rules apply. There is no mandatory second step |
 
-Filters and model judgments have limits. Disable background calls before sensitive work and inspect stored notes. Removing a file leaves existing DSH conversation history intact.
+Length notices apply only when a limit affects extraction. There is no notice for an already handled single line, deletion or read-only migration preview. Supplementary extraction always omits replies, so a long reply triggers no notice there. A short notice appears beneath the automatic extraction switch in the right-hand Project memory panel until the next turn. No action is needed. The original conversation and earlier saves through `memory save` are unchanged. Existing protections for pauses, opt-outs, sensitive information and incomplete turns take priority.
+
+- Explicit review uses the proposed fact. Both review and extraction can include applicable workspace instructions and saved topics, categories, descriptions and details. The session route is the default. A dedicated model may change the recipient.
+- The plugin does not collect command arguments or tool results for background extraction. Commands or logs quoted in an included message can still appear as part of its text. The plugin does not scan the entire repository or upload Git history. Searches and proposal decisions run locally.
+- The plugin excludes the temporary index, proposals, original migration archive and raw headers from model requests. The user's own messages can remain in DSH history. The plugin's controls govern its context and tools. Other local file access depends on host permissions.
 
 ## Caching and limits
 
-Requests put workspace rules, explicit notes, automatic notes and previous wording before optional tool summaries and conversation text. Automatic entries go from oldest to newest in the request so adding a note preserves the existing prefix and IDs where possible. Changes, deletions and eviction can renumber entries. IDs apply to one request only. Files, the panel and eviction still prioritize newer automatic entries. A longer prefix does not guarantee cache hits. See [extraction usage](memory.md#extraction-usage) for reported figures.
-
-- Request JSON is limited to 384 KiB. When the host provides a context window, the plugin reserves space for the system prompt, message framing and output, then budgets conservatively at one UTF-8 byte per remaining token.
-- Oversized inputs lose optional verification summaries and previous wording first. If necessary, the plugin can review existing notes alone when all of them fit and there is useful work to do. This mode cannot add notes or infer expiry from the turn. Otherwise review is skipped with a notice.
-- Standard models receive up to 2,048 output tokens. Reasoning models receive up to 4,096, favor `none`, `minimal` or `low` and get twice the timeout.
-- Each turn can propose up to three notes. The plugin validates references by the original IDs and filters invalid entries. Equivalent proposals share vetoes from existing facts and rules. Suspected credentials exclude the equivalent group. Detected instruction injection or an invalid reference rejects the entire response.
-- The plugin rechecks file versions under the project lock. Compatible concurrent additions permit one fresh request within the original deadline. Old responses cannot restore removed or rewritten facts. Model calls run outside the lock. Timeouts, invalid responses and plugin unloads discard stale work. An immediate next turn may still see the old snapshot.
+Automatic loading covers up to 256 formal index entries. The old `maxBytes: 16384` default simply enables loading. Records past 256 remain searchable and participate in review. Stable history precedes the exchange. For large libraries the plugin extracts proposals first, ranks records by keywords and Chinese character pairs, and compares the full library in batches. Each request uses a token estimate and a separate 384 KiB data cap. Comparison stops when all proposals are excluded. A failed required batch prevents a partial verdict from being treated as a safe addition. Check the panel for errors and retry options. Diagnostics exclude note contents.
 
 ## Capacity and recovery
 
-`AUTO_MEMORY.md` defaults to 64 KiB including the header, summary formatting and detail links. Summaries are limited to 384 UTF-8 bytes each. Details live separately. The file keeps new and reaffirmed entries first and retains whole entries as space permits. At 85% capacity the reminder suggests moving core constraints to the explicit index or topic files. Promotion stays manual. Automatic eviction never touches explicit notes.
+Each project keeps up to ten unresolved proposals across sessions and categories. One clear suggestion for one target can prompt a choice. Repeats keep their rank. A clear later correction can replace an earlier proposal. Incompatible simultaneous suggestions, conflicting updates and deletions, or unclear revisions are withdrawn together. Older work cannot revive them. Ties between different targets use session, sequence, target and normalized content. Evicted and processed proposals stay closed. Saved notes have no count-based eviction. AutoDream is outside this version.
 
-The automatic file starts with `<!-- dsh-project-automemory:v1 -->` and uses `- **topic**: summary`. Back up oversized or damaged files before fixing the format, shortening the contents or raising the limit. The plugin preserves an unrecognized file. To stop accumulation and clear automatic memory, disable extraction first, then use `memory` with `delete` on `AUTO_MEMORY.md`. Existing files continue to load while extraction is disabled.
+Model requests run outside the project lock. The host rechecks the project, files, proposals and applicable rules before publication. If a process stops after commit, the next access finishes the changes. Recovery stops on an unexpected third version. Keep a copy of the project store before investigating. **Rebuild index** uses saved files, backs up the prior index and preserves handwritten blocks. Invalid or oversized files remain on disk. Fix them and rebuild again. Saved notes remain readable if the temporary index is damaged. Inspect conflicting IDs or complex Markdown before editing. If workspace rules cannot be restored in a saved conversation, approve edits in an active session.

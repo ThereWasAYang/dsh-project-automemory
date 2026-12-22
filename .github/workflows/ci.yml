@@ -9,7 +9,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -19,4 +19,4 @@ jobs:
       - name: Unit and plugin tests
         run: node --test
       - name: Validate published file list
-        run: npm pack --dry-run
+        run: npm run check:pack
