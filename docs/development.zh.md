@@ -13,7 +13,7 @@ npm run check:pack
 
 `check:pack` 对照两个入口的模块依赖、独立搜索线程、语言文件和公开文档验证 npm 实际清单。`fixtures/v07/` 仅供旧格式和兼容性回归使用，不进入安装包。
 
-CI 在 Windows、macOS 和 Ubuntu 执行测试与打包检查。文件系统测试会使用临时目录、符号链接和并发写入。要在已装好 DSH 同版本依赖的隔离副本中核对真实接口，可设置环境变量 `DSH_TEST_REAL_PEERS=1`，再运行 `node --test test/plugin.test.mjs`。
+CI 在 Windows 和 Ubuntu 执行测试与打包检查。文件系统测试会使用临时目录、符号链接和并发写入。要在已装好 DSH 同版本依赖的隔离副本中核对真实接口，可设置环境变量 `DSH_TEST_REAL_PEERS=1`，再运行 `node --test test/plugin.test.mjs`。
 
 `lib/workspace.js` 统一解析工作区。Web 按宿主 `workspaceRegistry.list()` 中的 `sessionIds` 找到会话所属分组，使用分组的 `path`。无工作区列表的命令行使用宿主明确提供的本地目录。验证时让父目录、子目录和相邻目录共用一个仓库，覆盖执行目录与分组路径分离、同路径多会话、历史面板、首条写入前切换和不同工作区的旧库回退。预加载最多等待 1.5 秒，超时的迟到结果不得启动抽取或替换后续快照。
 

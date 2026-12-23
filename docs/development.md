@@ -13,7 +13,7 @@ npm run check:pack
 
 `check:pack` checks the npm file list against modules reachable from both entry points, the search worker, locales and public guides. The compatibility fixtures in `fixtures/v07/` stay outside the package.
 
-CI checks tests and package contents on Windows, macOS and Ubuntu. Filesystem tests use temporary directories, symlinks and concurrent writes. In an isolated copy with the matching DSH peer modules available, set `DSH_TEST_REAL_PEERS=1` and run `node --test test/plugin.test.mjs` to verify the real interfaces.
+CI checks tests and package contents on Windows and Ubuntu. Filesystem tests use temporary directories, symlinks and concurrent writes. In an isolated copy with the matching DSH peer modules available, set `DSH_TEST_REAL_PEERS=1` and run `node --test test/plugin.test.mjs` to verify the real interfaces.
 
 `lib/workspace.js` resolves workspace identity. Web looks up the session in `workspaceRegistry.list()` by `sessionIds` and uses its group's `path`. Command-line hosts without a workspace list use their explicit local session path. Test a parent and two child workspaces in one repository. Cover different execution and group paths, multiple sessions, inactive panels, switches during initial extraction and independent rollbacks. Preloading waits at most 1.5 seconds. A late result must never start extraction or replace a subsequent snapshot.
 
