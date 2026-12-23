@@ -640,9 +640,10 @@ test('one click restores all shipped defaults even with a custom parent, a broke
 		indexFile: 'OLD.md',
 	};
 	const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
+	const lines = new Set(patch.split(/\r?\n/u));
 	for (const [name, value] of Object.entries(base)) {
 		const expected = ' ' + (value === '' ? "''" : String(value));
-		assert.ok(patch.includes('        ' + name + ':' + expected + '\n'), name);
+		assert.ok(lines.has('        ' + name + ':' + expected), name);
 	}
 	const legacy = { extractToolTrace: true, projectRootMarkers: ['.custom'] };
 	const ui = await settingsClient(context, { recentMemoryCount: 3, ...legacy }, inherited);

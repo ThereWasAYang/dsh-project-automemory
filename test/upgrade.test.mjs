@@ -233,8 +233,10 @@ test('native platform extractor restores Chinese paths, empty files, BOM, CRLF a
 	const [zip] = await p.zips(),
 		out = join(p.home, 'out');
 	if (process.platform === 'win32') {
-		await execute(
-			'powershell.exe',
+		// Actions uses PowerShell 7. Loading its Archive module in Windows
+		// PowerShell 5 can select a .NET overload that runtime doesn't have.
+		const expand = (shell) => execute(
+			shell,
 			[
 				'-NoProfile',
 				'-NonInteractive',
@@ -243,6 +245,13 @@ test('native platform extractor restores Chinese paths, empty files, BOM, CRLF a
 			],
 			{ env: { ...process.env, DSH_ZIP: zip, DSH_OUTPUT: out } }
 		);
+		try {
+			await expand('pwsh.exe');
+		} catch (error) {
+			// Only fall back when PowerShell 7 is absent. A failed extraction must fail the test.
+			if (error.code !== 'ENOENT') throw error;
+			await expand('powershell.exe');
+		}
 	} else if (process.platform === 'darwin') await execute('/usr/bin/ditto', ['-x', '-k', zip, out]);
 	else await execute('python3', ['-m', 'zipfile', '-e', zip, out]);
 	for (const [path, content] of Object.entries(sample))
