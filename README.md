@@ -10,16 +10,16 @@
 - **自己决定是否更新**　日常新建议与一条正式记忆冲突时，在「项目记忆」中选择更新或保留。关闭面板仍能在会话标题栏看到待确认数量。决定前原记忆继续生效。
 - **管理项目资料**　按人物、经验、项目、参考筛选，查看来源会话和时间，暂停提取或撤销最近一次更新。升级时自动备份并校验原件 ZIP。旧资料在本机迁移，无需填写或确认。
 
-> **从 0.7.0 升级**　原记忆会在本机自动备份并迁移。如果以前在同一仓库的多个子目录共用记忆，请打开原来的父工作区查看旧记录。[升级与找回原件](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.zh.md#更新和迁移) · [0.8.0 更新日志](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.zh.md#080--2026-12-23)
+> **从 0.7.0 升级**　可直接升级到 0.8.1，原记忆会在本机自动备份并迁移。如果以前在同一仓库的多个子目录共用记忆，请打开原来的父工作区查看旧记录。[升级与找回原件](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.zh.md#更新和迁移)
 
 ## 安装
 
-> **0.8.0 已撤回，0.8.1 修复分支尚未发布到 npm。** 已经迁移过记忆库的用户请保留备份，避免用 0.7.0 写入新版记忆。请使用下面的 Git 分支或[本地目录安装](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.zh.md#从本地目录安装)。
+> **已安装 0.8.0 的用户请升级到 [0.8.1](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.zh.md#081--2026-12-24)。** 0.8.0 因记忆检查失败后可能反复调用模型而撤回。请保留迁移备份，避免用 0.7.0 写入已迁移的记忆库。
 
-需要 **Node.js 24+** 和 **DSH `^0.3.0-rc.2`**。在 DSH 的 **插件 → 添加插件** 中选择 Git，安装到当前配置，重启后确认版本为 `0.8.1`。
+需要 **Node.js 24+** 和 **DSH `^0.3.0-rc.2`**。在 DSH 的 **插件 → 添加插件** 中选择 npm，输入以下包名，安装到当前配置。
 
 ```text
-https://github.com/ThereWasAYang/dsh-project-automemory.git#codex/v0.8.1
+dsh-project-automemory
 ```
 
 > **费用和隐私**　默认启用辅助模型。提取和检查可能分批发送本轮问答、正式记忆的描述和详情、DSH 已加载的适用约定。选择独立模型后，接收方可能变化。关闭「自动提取与检查」可停止这些额外调用，主动保存只做本地检查。请勿保存密钥。

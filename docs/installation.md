@@ -4,11 +4,11 @@
 
 Use Node.js 24 or later and DSH `^0.3.0-rc.2`. Install the plugin in the profile you actually use.
 
-> **0.8.0 has been withdrawn. The 0.8.1 fix is not on npm yet.** Use the [fix branch](installation.md#install-from-git) or a [local folder](installation.md#install-a-local-folder). If you already ran 0.8.0, keep your migration backups and avoid writing to a migrated library with 0.7.0.
+> **0.8.0 has been withdrawn.** If you installed 0.8.0 from npm, check for updates in the DSH plugin manager and upgrade directly to [0.8.1](CHANGELOG.md#081--2026-12-24). Keep your library and migration backups. Avoid writing to a migrated library with 0.7.0.
 
 ## Install from npm
 
-Once npm offers 0.8.1 or a newer fixed release, enter `dsh-project-automemory` in **Plugins → Add plugin** and check the selected version. For the CLI, replace `<profile>` with your profile name.
+In **Plugins → Add plugin**, select npm, enter `dsh-project-automemory` and check that the version is 0.8.1 or later. For the CLI, replace `<profile>` with your profile name.
 
 ```bash
 dsh plugin --profile <profile> add dsh-project-automemory
@@ -18,13 +18,13 @@ You can also ask the assistant to call `plugin_manager` with `install_bundle` an
 
 ## Install from Git
 
-Choose Git in the plugin installer and enter `https://github.com/ThereWasAYang/dsh-project-automemory.git#codex/v0.8.1`, or use the CLI. Keep the branch suffix so the installer selects the fix.
+Choose Git in the plugin installer and enter `https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.8.1`, or use the CLI to install the same tag.
 
 ```bash
-dsh plugin --profile <profile> add "https://github.com/ThereWasAYang/dsh-project-automemory.git#codex/v0.8.1"
+dsh plugin --profile <profile> add "https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.8.1"
 ```
 
-To pin a release, append a supported tag to the Git URL. Avoid the withdrawn tag `#v0.8.0`. You can also pass the full Git URL to `plugin_manager` as the target.
+You can also pass the full Git URL to `plugin_manager` as the target. To see available npm releases in DSH, [install from npm](installation.md#install-from-npm).
 
 ## Install a local folder
 
@@ -38,7 +38,9 @@ Reinstall the folder after editing the source. New conversations can use the plu
 
 ## Update and migrate
 
-**To update the plugin**, stop the DSH processes using the old plugin. Update all profiles that write to the same library before restarting DSH. Check the loaded version in the plugin manager.
+**To update the plugin**, finish any active turns and close other DSH processes using the old plugin. Update all profiles that write to the same library. Quit DSH completely, including the system tray app if present, then restart and check the loaded version in the plugin manager.
+
+DSH cannot list npm updates for a local folder or `.tgz` installation. If the update check reports an unsupported source, install the npm package by name in the same profile and keep your existing `DSH_HOME`.
 
 For eligible npm installations, opening Project memory can query the host plugin manager for a compatible stable update. Successful results are cached per profile in this browser for up to 24 hours. Only the highest newer compatible stable version is offered. Skipping it or opening the native manager dismisses that version. Closing the panel keeps the reminder. Reconnecting allows another check. Git pins and local folders are excluded. The plugin never installs updates. Offline or unsupported hosts retain memory features.
 

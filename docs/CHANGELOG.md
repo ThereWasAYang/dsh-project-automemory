@@ -2,7 +2,7 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
-## 0.8.1 — Unreleased
+## 0.8.1 — 2026-12-24
 
 - Clarified the review prompt so explicit saves no longer ask the reviewer to generate notes. If validation fails, the assistant gets a short reason and skips that fact. Renaming it in the same turn does not trigger the same failed check. Independent facts can still be saved, and invalid results never authorize a write.
 - The panel distinguishes a failed check from a pending decision. A later success in the same turn or a delayed background job no longer clears the retry for that failure. Two panels cannot start the same retry concurrently.
