@@ -287,7 +287,7 @@ const base = {
 	autoExtract: true, extractProvider: '', extractModel: '', autoExtractTimeoutMs: 20000,
 	maxExtractUserBytes: 4096, maxExtractAnswerBytes: 4096,
 	maxBytes: 16384, maxSourceBytes: 262144, maxAutoMemoryBytes: 65536, recentMemoryCount: 5,
-	indexFile: 'MEMORY.md', projectRootMarkers: ['.git'],
+	indexFile: 'MEMORY.md',
 };
 
 test('localized settings support a preload switch, staged edits and a direct reset', async context => {
@@ -329,7 +329,9 @@ test('localized settings support a preload switch, staged edits and a direct res
 		assert.equal(dict.traceHelp, undefined);
 	}
 	assert.match(dictionaries.en.limitHelp, /4 KiB.*token usage and latency/u);
-	assert.equal(control('projectRootMarkers').rows, 2);
+	assert.equal(dictionaries.zh.projectRootMarkers, undefined);
+	assert.ok(!nodes(render()).some(node => node.type === 'textarea'));
+	assert.match(t('workspaceHelp'), /DSH.*工作区路径对应一个记忆库/u);
 	assert.equal(render().props.state.dirty, false);
 	const hasText = value => nodes(render()).some(node => node.children.includes(value));
 	assert.ok(hasText('普通模型最多等待 20 秒，推理模型最多等待 40 秒。'));
@@ -357,7 +359,6 @@ test('localized settings support a preload switch, staged edits and a direct res
 	await settle();
 	change('extractProvider', 'example');
 	change('extractModel', 'demo');
-	change('projectRootMarkers', '.root\n.git\n.root');
 	for (const [key, value] of [['maxSourceBytes', '-1'], ['autoExtractTimeoutMs', '2147483648'],
 		['recentMemoryCount', '0'], ['maxSourceBytes', '1.2'], ['indexFile', '../other.md'], ['indexFile', 'AUX.md'],
 		['indexFile', ' AUTO_MEMORY.md'], ['indexFile', ' .md'], ['indexFile', ' CON.md']]) {
@@ -376,7 +377,7 @@ test('localized settings support a preload switch, staged edits and a direct res
 	await render().props.onSave();
 	assert.equal(calls[0].revision, 10);
 	assert.deepEqual(Object.fromEntries(calls[0].ops.map(op => [op.path[0], op.value])), {
-		extractProvider: 'example', extractModel: 'demo', projectRootMarkers: ['.root', '.git'],
+		extractProvider: 'example', extractModel: 'demo',
 	});
 	const resetButton = nodes(render()).find(node => node.children.includes(t('reset')));
 	assert.equal(resetButton.props['aria-describedby'], 'test-reset');
@@ -636,20 +637,20 @@ test('one click restores all shipped defaults even with a custom parent, a broke
 		autoExtract: false, extractProvider: 'removed', extractModel: 'missing',
 		maxExtractUserBytes: 8192, maxExtractAnswerBytes: 128, autoExtractTimeoutMs: 1,
 		maxBytes: 0, maxSourceBytes: 16, maxAutoMemoryBytes: 8, recentMemoryCount: 9,
-		indexFile: 'OLD.md', projectRootMarkers: ['.custom'],
+		indexFile: 'OLD.md',
 	};
 	const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
 	for (const [name, value] of Object.entries(base)) {
-		const expected = Array.isArray(value) ? '\n          - ' + value.join('\n          - ') : ' ' + (value === '' ? "''" : String(value));
+		const expected = ' ' + (value === '' ? "''" : String(value));
 		assert.ok(patch.includes('        ' + name + ':' + expected + '\n'), name);
 	}
-	const ui = await settingsClient(context, { recentMemoryCount: 3, extractToolTrace: true }, inherited);
+	const legacy = { extractToolTrace: true, projectRootMarkers: ['.custom'] };
+	const ui = await settingsClient(context, { recentMemoryCount: 3, ...legacy }, inherited);
 	ui.source = new Error('offline');
 	ui.subscriptions.get('connection/reset')();
 	await settle();
 	const reads = ui.reads;
 	ui.choose('maxExtractAnswerBytes', 'not valid');
-	ui.choose('projectRootMarkers', '..');
 	ui.choose('indexFile', 'not-md');
 	assert.equal(ui.render().props.state.invalid, true);
 	assert.equal(findButton(ui.render(), 'reset').props.disabled, false);
@@ -657,7 +658,7 @@ test('one click restores all shipped defaults even with a custom parent, a broke
 	assert.equal(ui.reads, reads, 'the default model follows the session without checking the failed catalog');
 	assert.equal(ui.mutations.length, 1);
 	assert.equal(ui.mutations[0].length, Object.keys(base).length);
-	assert.deepEqual(JSON.parse(JSON.stringify(ui.state.user)), { ...base, extractToolTrace: true });
+	assert.deepEqual(JSON.parse(JSON.stringify(ui.state.user)), { ...base, ...legacy });
 	assert.equal(ui.state.base, inherited);
 	assert.equal(ui.render().props.state.invalid, false);
 	assert.equal(ui.render().props.state.dirty, false);
@@ -1019,6 +1020,30 @@ test('panel retains the last page on transient failure, follows a clamped offset
 	await settle();
 	assert.equal(panel(), null);
 	assert.deepEqual(client.delays, []);
+});
+
+test('a workspace change hides old notes during the retry and an unassigned session stays quiet', async t => {
+	let reads = 0;
+	const ui = await mountedClient(t, async () => {
+		reads++;
+		if (reads === 2) return Response.json({ error: 'stale' }, { status: 409 });
+		if (reads === 4) return Response.json({ error: 'no-session' }, { status: 404 });
+		return panelResponse({
+			pending: true, total: 1, items: [{ id: reads === 1 ? 'parent' : 'child' }],
+		});
+	});
+	const panel = ui.mount('conversation.session.panel.section');
+	const current = () => descendants(panel()).find(row => row.props?.item)?.props.item.id;
+	panel();
+	await settle();
+	assert.equal(current(), 'parent');
+	await ui.tick(1000);
+	assert.equal(panel(), null);
+	await ui.tick(750);
+	assert.equal(current(), 'child');
+	await ui.tick(1000);
+	assert.equal(panel(), null);
+	assert.deepEqual(ui.delays, []);
 });
 
 test('a panel recovers from an incomplete Host response and its row controls use only the snapshot ID', async context => {

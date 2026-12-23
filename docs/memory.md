@@ -34,7 +34,9 @@ A short notice near the input lists topics after a successful save. Pending chan
 
 ## Memory directory
 
-The nearest ancestor with a configured marker, by default `.git`, determines the project. Without one, the current directory is used. On macOS the plugin checks the real disk spelling and existing identities. Equivalent aliases can share a store while genuinely distinct directories on case-sensitive volumes remain separate. Windows also checks legacy short names and directory junctions against saved identities.
+**One DSH workspace has one memory library.** Sessions grouped under the same workspace path in DSH share saved notes and pending decisions. Opening `/app`, `/app/web` and `/app/api` as separate workspaces gives you three libraries. Adding or removing `.git`, renaming a workspace or changing directory inside a command leaves the selection unchanged.
+
+Command-line hosts without a workspace list use the explicit local session directory supplied by DSH. The plugin checks the real path and saved identity so equivalent spellings can reuse the same library. If ownership is unclear, the conversation continues without memory access. When the workspace changes, a new snapshot replaces the previous index. Earlier chat messages remain in the conversation.
 
 ```text
 $DSH_HOME/projects/<slug>/

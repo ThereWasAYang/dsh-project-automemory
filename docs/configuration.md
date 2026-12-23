@@ -2,7 +2,9 @@
 
 [Back to the overview](../README.en.md) · [中文](configuration.zh.md) · [Automatic extraction](extraction.md) · [Session panel](memory.md#session-panel)
 
-Open **Plugins → Installed → dsh-project-automemory → Project memory → Configuration**. Set loading, models, input limits, per-note size, paging and project discovery here. The retired automatic capacity setting is accepted in YAML only.
+Open **Plugins → Installed → dsh-project-automemory → Project memory → Configuration**. Set loading, models, input limits, per-note size, paging and the legacy index filename here. The retired automatic capacity setting is accepted in YAML only.
+
+**Workspace and migration** explains how each library follows the workspace path shown in DSH. The plugin ignores legacy project root markers. Existing profiles need no manual cleanup.
 
 ## Model selection
 
@@ -49,7 +51,6 @@ You can also edit `cordis.patch.yml` in the active profile. These are the defaul
     maxAutoMemoryBytes: 65536
     recentMemoryCount: 5
     indexFile: MEMORY.md
-    projectRootMarkers: ['.git']
 ```
 
 | Parameter | Effect |
@@ -64,6 +65,5 @@ You can also edit `cordis.patch.yml` in the active profile. These are the defaul
 | `maxAutoMemoryBytes` | Legacy configuration only, minimum 1. The unified library has no automatic file or capacity-based eviction |
 | `recentMemoryCount` | Default page size from 1 to 20. Each client can override it |
 | `indexFile` | Name of the old top-level Markdown index for migration. The new index always uses `MEMORY.md`. Changing this field does not move files |
-| `projectRootMarkers` | At least one file or folder name to find the project root. Enter one per line. Changes can select a different memory directory |
 
 Byte values and timeouts must be safe integers. Existing YAML remains valid. The preload switch uses a positive value to enable loading. Every project shares a fixed ten-item review queue.

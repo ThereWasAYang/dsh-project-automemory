@@ -61,10 +61,7 @@ test('documented examples use the actual tool commands and all public settings w
 		const entries = [...sample.matchAll(/^ {4}(\w+): (.+)$/gmu)];
 		assert.deepEqual(entries.map(([, key]) => key).sort(), expected);
 		for (const [, key, value] of entries) {
-			if (key === 'projectRootMarkers') {
-				assert.equal(value, "['.git']");
-				assert.match(patch, /projectRootMarkers:\s+- \.git/u);
-			} else assert.ok(patch.includes(key + ': ' + value), key);
+			assert.ok(patch.includes(key + ': ' + value), key);
 		}
 	}
 });

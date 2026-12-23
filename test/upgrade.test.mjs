@@ -73,7 +73,6 @@ async function setup(t, files = defaultFiles, options = {}, home, name = 'active
 		dshHome: home,
 		homeDisplay: '~/.dsh',
 		indexFile: 'MEMORY.md',
-		projectRootMarkers: ['.git'],
 		maxSourceBytes: 262144,
 		maxBytes: 16384,
 		...options,
@@ -95,11 +94,14 @@ async function setup(t, files = defaultFiles, options = {}, home, name = 'active
 	return { loc, root, memory: loc.memoryDir, config, home, projectRoot, state, upgrade, book, report, zips };
 }
 
-function runtime(p, headless = false) {
+function runtime(p, headless = false, paths = []) {
 	const logs = [];
 	let dispose;
 	const ctx = {
-		get: (key) => (key === 'profileContext' ? { name: headless ? 'headless' : 'web' } : undefined),
+		get(key) {
+			if (key === 'profileContext') return { name: headless ? 'headless' : 'web' };
+			if (key === 'workspaceRegistry' && paths.length) return { list: () => paths.map(path => ({ path })) };
+		},
 		workingDirectory: { defaultDirectory: p.projectRoot },
 		logger: { info: (s) => logs.push(s), warn: (s) => logs.push(s) },
 		effect: (fn) => {
@@ -463,6 +465,61 @@ test('a registered old path outside the normal slug is not silently upgraded', a
 	await missing(join(copy, STATE));
 	assert.equal(await readFile(join(copy, 'memory', 'MEMORY.md'), encoding), explicit);
 	await runner.dispose();
+});
+
+test('a shared 0.7 parent and an independent child upgrade in place without populating an empty sibling', async t => {
+	const old = { 'TEAM.md': explicit, 'AUTO_MEMORY.md': automatic };
+	const parent = await setup(t, old, { indexFile: 'TEAM.md' });
+	const childText = bullet('前端', '前端验收由设计团队签字。');
+	const child = await setup(t, { 'TEAM.md': childText }, parent.config, parent.home, 'active/frontend');
+	const emptyPath = join(parent.projectRoot, 'backend');
+	await mkdir(emptyPath);
+	await rm(join(child.projectRoot, '.git'), { recursive: true });
+	const emptyLocation = () => resolveProjectLocation({ dshHome: parent.home, projectRoot: emptyPath, create: false });
+	const start = () => runtime({ ...parent, projectRoot: emptyPath }, false, [child.loc.projectRoot, emptyPath]);
+	const first = start();
+	await first.upgrades.started;
+	assert.deepEqual(first.upgrades.stats(), { completed: 2, paused: 0, running: 0 });
+	assert.equal(await emptyLocation(), undefined);
+	const [backup] = await parent.zips();
+	const [childBackup] = await child.zips();
+	assert.notEqual(backup, childBackup);
+	const archive = readZip(await readFile(backup));
+	for (const [file, text] of Object.entries(old)) assert.equal(archive.get('memory/' + file).toString(), text);
+	assert.equal(readZip(await readFile(childBackup)).get('memory/TEAM.md').toString(), childText);
+	assert.equal((await parent.book()).items.length, 2);
+	assert.equal((await child.book()).items.length, 1);
+	const childIndex = await readFile(join(child.memory, 'MEMORY.md'), encoding);
+	assert.match(childIndex, /前端验收/u);
+	assert.doesNotMatch(childIndex, /紫色|外部看板/u);
+	await first.dispose();
+
+	await withProject(parent.loc, null, async root => rollback(root, await readLocked(root, parent.config)));
+	await rm(join(parent.projectRoot, '.git'), { recursive: true });
+	await writeFile(join(emptyPath, '.git'), 'gitdir: other');
+	const again = start();
+	await again.upgrades.started;
+	assert.equal(again.upgrades.stats().completed, 0);
+	const preview = await library(parent.loc, again.config);
+	assert.ok(preview.migration.rolledBack);
+	for (const [file, text] of Object.entries(old)) assert.equal(await readFile(join(parent.memory, file), encoding), text);
+	await again.upgrades.run(parent.loc, 'migrate', preview.migration.id, async () => {});
+	assert.equal((await parent.zips()).length, 3);
+	assert.equal((await parent.book()).items.length, 2);
+	assert.deepEqual(await child.zips(), [childBackup]);
+	assert.equal(await readFile(join(child.memory, 'MEMORY.md'), encoding), childIndex);
+	assert.equal(await emptyLocation(), undefined);
+	await again.dispose();
+});
+
+test('migration refuses an otherwise valid library offered as a different workspace', async t => {
+	const p = await setup(t);
+	const child = join(p.loc.projectRoot, 'child');
+	await mkdir(child);
+	await assert.rejects(upgradeProject({ ...p.loc, projectRoot: child }, p.config), /migration-owner/u);
+	assert.equal((await p.zips()).length, 0);
+	await missing(join(p.root, STATE));
+	assert.equal(await readFile(join(p.memory, 'MEMORY.md'), encoding), explicit);
 });
 
 test('startup upgrades inactive and auto-only libraries with loading off, skips completed projects, reports failures independently', async (t) => {
@@ -1151,6 +1208,47 @@ test(
 		for (const name of names) assert.ok(!reg.get(join(p.home, 'projects', name)).verified);
 	}
 );
+
+test('an offline case collision is checked again when the actual case-sensitive macOS workspace is opened',
+	{ skip: process.platform !== 'darwin' }, async t => {
+		const p = await setup(t, {});
+		const disk = '/Volumes/SyntheticCaseSensitive/';
+		const paths = [disk + 'Demo', disk + 'demo'];
+		for (const [i, path] of paths.entries()) {
+			const slug = encodeProjectSlug(path) + (i ? '-' + sha1Hex(path).slice(0, 8) : '');
+			const root = join(p.home, 'projects', slug);
+			await write(root, '.project.json', JSON.stringify({ path }));
+			await write(root, 'memory/MEMORY.md', i ? explicit : bullet('交付', '验收由交付人确认。'));
+		}
+		const realpath = fs.realpath;
+		const touched = [];
+		fs.realpath = async (path, ...args) => {
+			if (!String(path).startsWith(disk)) return realpath(path, ...args);
+			touched.push(path);
+			return path;
+		};
+		syncBuiltinESMExports();
+		const host = runtime(p);
+		try {
+			await host.upgrades.started;
+			assert.deepEqual(touched, [], 'startup must not touch an unrelated drive');
+			const results = [];
+			for (const projectRoot of paths) {
+				const loc = await resolveProjectLocation({ dshHome: p.home, projectRoot, create: false });
+				assert.equal(loc.projectRoot, projectRoot);
+				const book = await library(loc, host.config);
+				assert.equal(book.migration.imported, 1);
+				results.push(book.items[0].text);
+			}
+			assert.match(results[0], /验收/u);
+			assert.match(results[1], /紫色/u);
+			assert.ok(touched.length > 0);
+		} finally {
+			await host.dispose();
+			fs.realpath = realpath;
+			syncBuiltinESMExports();
+		}
+	});
 
 test('a bad ZIP timestamp does not stop migration and pre-commit rejection discards only its own private JSON', async (t) => {
 	const p = await setup(t);

@@ -14,7 +14,6 @@
     "maxSourceBytes": "Per-note byte limit, at least 1. Larger files are withheld from model context.",
     "maxAutoMemoryBytes": "Accepted for older profiles. This no longer limits formal storage or the review queue.",
     "recentMemoryCount": "Default number of notes per page in the Session panel, from 1 to 20. Each client can override it.",
-    "indexFile": "Old top-level Markdown index for migration. The new index is always MEMORY.md.",
-    "projectRootMarkers": "At least one file or directory name to look for when finding the project root. Changing it may switch which memory directory is used."
+    "indexFile": "Old top-level Markdown index for migration. The new index is always MEMORY.md."
   }
 }

@@ -2,7 +2,9 @@
 
 [返回首页](../README.md) · [English](configuration.md) · [自动提取](extraction.zh.md) · [会话面板](memory.zh.md#会话面板)
 
-进入 **插件 → 已安装 → dsh-project-automemory → 项目记忆 → 配置**。页面提供加载开关、模型、问答长度上限、单条文件上限、每页数量和项目定位。旧自动文件上限只保留 YAML 兼容。
+进入 **插件 → 已安装 → dsh-project-automemory → 项目记忆 → 配置**。页面提供加载开关、模型、问答长度上限、单条文件上限、每页数量和旧版索引文件名。旧自动文件上限只保留 YAML 兼容。
+
+**工作区与迁移** 显示分库规则。记忆库跟随 DSH 界面显示的工作区路径。旧配置中的项目根标记会被忽略，升级时无需手动清理。
 
 ## 模型选择
 
@@ -49,7 +51,6 @@
     maxAutoMemoryBytes: 65536
     recentMemoryCount: 5
     indexFile: MEMORY.md
-    projectRootMarkers: ['.git']
 ```
 
 | 参数 | 作用 |
@@ -64,6 +65,5 @@
 | `maxAutoMemoryBytes` | 只接受旧版配置，至少 1。已取消自动文件和容量淘汰，此值不参与新版本判定 |
 | `recentMemoryCount` | 面板默认每页 1–20 条，可在客户端单独调整 |
 | `indexFile` | 只在迁移时查找原顶层 Markdown 索引。新版始终使用 `MEMORY.md`，旧设置不会移动文件 |
-| `projectRootMarkers` | 至少一个用于向上查找项目根目录的文件或目录名。页面中每行一个，修改后可能切换记忆目录 |
 
 字节数和超时须为安全整数。升级后可继续使用现有 YAML。打开「自动加载索引」时，插件使用正数作为启用标记。待确认列表合计上限为每项目 10 条。

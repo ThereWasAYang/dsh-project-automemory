@@ -2,8 +2,9 @@
 
 [English](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/README.en.md) · [更新日志](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.zh.md)
 
-让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）在同一项目的新会话中记得你的约定。插件把记忆写在 DSH 主目录下的项目私有 Markdown 文件中，仓库无需改动。
+让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）在同一工作区的新会话中记得你的约定。插件把记忆写在 DSH 主目录下的项目私有 Markdown 文件中，仓库无需改动。
 
+- **按工作区隔离**　以 DSH 界面显示的工作区路径为准。同一路径的会话共享记忆。同一仓库的父目录和子目录分开作为工作区时，各有独立的记忆库。
 - **保存和查找**　对话中主动保存和回合结束后的后台提取共用一个正式库。每轮按需加载前 256 条索引。助手可以搜索全部正式记忆并按需查看详情。
 - **积累经验**　同一任务里的一个问题到第三次或更晚才解决时，主对话模型会在验证成功后，把问题和有效解法记在同一条经验里。用户的纠正和认可的做法也归入「经验」。
 - **自己决定是否更新**　日常新建议与一条正式记忆冲突时，在「项目记忆」中选择更新或保留。关闭面板仍能在会话标题栏看到待确认数量。决定前原记忆继续生效。

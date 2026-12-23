@@ -45,6 +45,7 @@
     "lib/transactions.js",
     "lib/upgrade.js",
     "lib/visible.js",
+    "lib/workspace.js",
     "cordis.patch.yml",
     "locale/en.json",
     "locale/zh.json",

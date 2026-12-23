@@ -4,6 +4,7 @@
 
 ## 0.8.0 (unreleased)
 
+- Use the workspace path shown in DSH for each memory library. Retire project root markers and [upgrade existing libraries in place](installation.md#update-and-migrate). Separate workspaces within one repository now keep independent notes.
 - **Restore defaults** at the top of Configuration applies the plugin defaults in one click, even with invalid edits or a missing model. Memories are kept.
 - Set separate user input and final reply limits, both 4 KiB by default. The right panel shows the active limit. Longer user input skips extraction. A longer reply is omitted in full. Increasing the limits may increase token usage and latency.
 - Remove optional tool verification summaries from background extraction. Existing `extractToolTrace` settings are ignored. No action is needed.

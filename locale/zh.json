@@ -14,7 +14,6 @@
     "maxSourceBytes": "单条正式记忆文件的字节上限，至少为 1。超限文件不会进入模型上下文。",
     "maxAutoMemoryBytes": "仅兼容旧版配置，不再限制正式记忆或待确认列表。",
     "recentMemoryCount": "会话面板每页默认显示 1 至 20 条。客户端可以单独调整。",
-    "indexFile": "迁移时读取的旧版顶层 Markdown 索引名。新版固定使用 MEMORY.md。",
-    "projectRootMarkers": "用于向上查找项目根目录的文件或目录名，至少填写一个。更改后可能切换到另一份项目记忆。"
+    "indexFile": "迁移时读取的旧版顶层 Markdown 索引名。新版固定使用 MEMORY.md。"
   }
 }

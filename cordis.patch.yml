@@ -1,6 +1,6 @@
 # Profile bundle layer for dsh-project-automemory.
 #
-# The Host and Web client share one row. Each project's private memory
+# The Host and Web client share one row. Each DSH workspace's private memory
 # lives under $DSH_HOME/projects/<project-slug>/memory.
 # Override these defaults by id in the profile's cordis.patch.yml.
 - insert:
@@ -10,8 +10,6 @@
         # Compatibility switch. 0 disables loading, any positive value preloads up to 256 entries.
         maxBytes: 16384
         maxSourceBytes: 262144
-        projectRootMarkers:
-          - .git
         # Legacy index filename for migration. The unified index is always MEMORY.md.
         indexFile: MEMORY.md
         # Background extraction and semantic checks before saving.

@@ -1,7 +1,7 @@
 /**
  * Unit tests for the dependency-free core of `dsh-project-automemory`.
  *
- * Covers slug encoding, project-root discovery, project location collision
+ * Covers slug encoding, workspace identity and collision
  * handling, lexical path containment, snapshot loading, the memory tool's
  * filesystem operations, and the model-facing render budget behavior.
  *
@@ -16,7 +16,6 @@ import test from 'node:test';
 
 import {
 	encodeProjectSlug,
-	findProjectRoot,
 	memoryDirectoryDisplay,
 	resolveMemoryPath,
 	resolveProjectLocation,
@@ -114,64 +113,6 @@ test('encodeProjectSlug throws TypeError on non-string or blank input', () => {
 });
 
 // ---------------------------------------------------------------------------
-// lib/paths.js: project root discovery
-// ---------------------------------------------------------------------------
-
-// Windows runners may expose TEMP as RUNNER~1. Keep passing that spelling
-// to the code under test, but require the actual on-disk project identity.
-const expectedProjectPath = async path => ['win32', 'darwin'].includes(process.platform) ? realpath(path) : path;
-
-test('findProjectRoot walks up to the nearest marker directory', async (context) => {
-	const root = await makeTempDir(context);
-	await mkdir(join(root, '.git'));
-	const nested = join(root, 'a', 'b', 'c');
-	await mkdir(nested, { recursive: true });
-	const expected = await expectedProjectPath(root);
-	assert.equal(await findProjectRoot(nested, ['.git']), expected);
-	assert.equal(await findProjectRoot(root, ['.git']), expected);
-
-	// A marker can be a regular file, and the nearest ancestor wins over a
-	// farther ancestor that also holds a marker.
-	const inner = join(root, 'inner-project');
-	await mkdir(join(inner, 'src'), { recursive: true });
-	await writeFile(join(inner, 'package.json'), '{}');
-	assert.equal(await findProjectRoot(join(inner, 'src'), ['package.json', '.git']), await expectedProjectPath(inner));
-});
-
-test('findProjectRoot returns cwd when no marker exists', async (context) => {
-	const root = await makeTempDir(context);
-	const nested = join(root, 'x', 'y');
-	await mkdir(nested, { recursive: true });
-	const absentMarker = `.dsh-memory-absent-marker-${sha1Hex(root).slice(0, 8)}`;
-	const expected = await expectedProjectPath(nested);
-	assert.equal(await findProjectRoot(nested, [absentMarker]), expected);
-	assert.equal(await findProjectRoot(nested, []), expected);
-});
-
-test('findProjectRoot treats ENOTDIR as absence but rethrows other fs errors', async (context) => {
-	const root = await makeTempDir(context);
-	const start = join(root, 'x');
-	await mkdir(start, { recursive: true });
-	await writeFile(join(root, 'file.txt'), 'plain file');
-	// root/file.txt/child is ENOTDIR, which means "marker absent"; the walk
-	// continues and eventually falls back to the starting directory.
-	assert.equal(await findProjectRoot(start, ['file.txt/child']), await expectedProjectPath(start));
-	// Windows may report an overlong component as absent. Invalid paths must
-	// propagate an error on both platforms.
-	await assert.rejects(() => findProjectRoot(start, ['bad\0marker']), { code: 'ERR_INVALID_ARG_VALUE' });
-	if (process.platform !== 'win32') {
-		await assert.rejects(() => findProjectRoot(start, ['x'.repeat(300)]), { code: 'ENAMETOOLONG' });
-	}
-});
-
-test('findProjectRoot validates its arguments', async () => {
-	await assert.rejects(() => findProjectRoot('relative/path', ['.git']), TypeError);
-	await assert.rejects(() => findProjectRoot(tmpdir(), 'not-an-array'), TypeError);
-	await assert.rejects(() => findProjectRoot(tmpdir(), ['']), TypeError);
-	await assert.rejects(() => findProjectRoot(tmpdir(), [42]), TypeError);
-});
-
-// ---------------------------------------------------------------------------
 // lib/paths.js: project location and display helpers
 // ---------------------------------------------------------------------------
 
@@ -188,7 +129,7 @@ test('resolveProjectLocation creates the identity file and is stable', async (co
 	await mkdir(projectRoot, { recursive: true });
 
 	const first = await resolveProjectLocation({ dshHome, projectRoot });
-	const expectedPath = await expectedProjectPath(projectRoot);
+	const expectedPath = await realpath(projectRoot);
 	const expectedSlug = encodeProjectSlug(expectedPath);
 	assert.equal(first.slug, expectedSlug);
 	assert.equal(first.projectDir, join(dshHome, 'projects', expectedSlug));

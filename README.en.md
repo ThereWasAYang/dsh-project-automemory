@@ -2,8 +2,9 @@
 
 [中文](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/README.md) · [Changelog](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.md)
 
-Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a memory for each project. New conversations load your notes from private Markdown files under the DSH home directory. Your repository stays untouched.
+Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a memory for each workspace. New conversations load your notes from private Markdown files under the DSH home directory. Your repository stays untouched.
 
+- **One library per DSH workspace.** Sessions share memory by the workspace path shown in DSH. Opening a parent and a subfolder separately gives each its own library, even in the same repository.
 - **Save and find facts.** In-conversation saves and background extraction use the same store. Up to 256 index entries load automatically. The assistant can search all saved memories and open individual notes on demand.
 - **Learn from difficult tasks.** When the same problem takes three or more attempts in one task, the main model is prompted to save the problem and its verified solution together under Experience. This category also holds your corrections and confirmed approaches.
 - **Decide what changes.** For a clear change to a single fact, choose to update or keep it in the Session panel. A count remains in the session header when the panel is closed. The existing fact stays in effect until you decide.

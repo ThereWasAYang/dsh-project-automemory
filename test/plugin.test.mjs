@@ -4,12 +4,15 @@
  * Set DSH_TEST_REAL_PEERS=1 in a packaged installation to use the Host modules.
  */
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { findProjectRoot, resolveProjectLocation } from '../lib/paths.js';
+import { withDirectoryLock } from '../lib/filesystem.js';
+import { sessionWorkspace } from '../lib/workspace.js';
+import { encodeProjectSlug, resolveProjectLocation } from '../lib/paths.js';
 
 const peers = {
 	'@deepseek-ai/dsh-tools':
@@ -189,6 +192,12 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 		dispose,
 		llm,
 		services,
+		workingDirectory: ctx.workingDirectory,
+		async group(path = cwd, ids = [session.id]) {
+			const workspace = { path: await realpath(path), sessionIds: ids };
+			services.workspaceRegistry = { list: () => [workspace] };
+			return workspace;
+		},
 		opened,
 		dshHome,
 		get cwd() {
@@ -226,7 +235,7 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 			(
 				await resolveProjectLocation({
 					dshHome,
-					projectRoot: await findProjectRoot(cwd, config.projectRootMarkers ?? ['.git']),
+					projectRoot: await sessionWorkspace(ctx, session),
 				})
 			).memoryDir,
 		execute: (args) => tool.execute(args, { agent }),
@@ -337,16 +346,456 @@ test('pre-step boundaries, replacement, compaction and project switches use the 
 	assert.equal(await h.turn(), undefined);
 	await changeDate(h, 29);
 	assert.equal(await h.turn(), undefined, 'the candidate must not trigger a replacement');
+	await h.group();
 	await h.cd('subdir');
 	assert.equal(await h.turn(), undefined);
 	h.compact();
 	assert.equal((await h.turn()).source.count, 1);
+	delete h.services.workspaceRegistry;
 	await h.select('other');
 	assert.equal((await h.turn()).source.count, 0);
 	assert.deepEqual((await panelData(h)).reviews, []);
 	await h.select('first');
 	assert.equal((await panelData(h)).pendingReviewCount, 1);
 	assert.equal((await h.turn()).source.count, 1);
+});
+
+test('DSH separates a parent and siblings regardless of repository layout, old configuration and marker edits', async t => {
+	const h = await simulate(t, { projectRootMarkers: ['.legacy', '.git'], autoExtract: false });
+	const parent = h.cwd;
+	await mkdir(join(parent, '.legacy'));
+	await h.turn();
+	const shared = await submit(h);
+	const original = await h.memoryDir();
+	const candidate = shared.reviews[0].id;
+	await h.cd('frontend');
+	const first = await h.turn();
+	assert.equal(first.source.count, 0);
+	assert.match(first.text, /replaces the previous project memory/u);
+	assert.doesNotMatch(first.text, /2026-12/u);
+	assert.equal((await panelData(h)).pendingReviewCount, 0);
+	assert.doesNotMatch(await h.execute({ command: 'search', query: '2026' }), /2026-12/u);
+	assert.match(await h.execute({ command: 'save', ...preference }), /^Saved/u);
+	const frontend = await h.memoryDir();
+	assert.notEqual(frontend, original);
+	await writeFile(join(h.cwd, '.git'), 'gitdir: elsewhere');
+	await mkdir(join(h.cwd, '.legacy'));
+	assert.equal(await h.memoryDir(), frontend);
+	assert.equal((await h.turn()).source.count, 1);
+	await rm(join(parent, '.git'), { recursive: true });
+	await rm(join(h.cwd, '.git'));
+	assert.equal(await h.turn(), undefined);
+	await h.select('first/backend');
+	await rm(join(h.cwd, '.git'), { recursive: true });
+	assert.equal((await h.turn()).source.count, 0);
+	await changeDate(h, 30);
+	const backend = await h.memoryDir();
+	assert.equal(new Set([original, frontend, backend]).size, 3);
+	await post(h, 'accept', { id: candidate }, 409);
+	assert.equal((await panelData(h)).items[0].text, date(30).text);
+	await h.select('first');
+	assert.equal((await h.turn()).source.count, 1);
+	assert.equal((await panelData(h)).reviews[0].id, candidate);
+	await post(h, 'accept', { id: candidate });
+	assert.equal((await panelData(h)).items[0].text, date(29).text);
+	await h.select('first/frontend');
+	h.newSession();
+	assert.match((await h.turn()).text, /紫色/u);
+	assert.equal((await panelData(h)).total, 1);
+	for (const [dir, path] of [[original, parent], [frontend, h.cwd], [backend, join(parent, 'backend')]]) {
+		const identity = JSON.parse(await readFile(join(dirname(dir), '.project.json'), 'utf8'));
+		assert.equal(identity.path, await realpath(path));
+	}
+});
+
+test('the UI group wins over a different registered execution directory in tools, extraction and historical panels', async t => {
+	const h = await simulate(t);
+	const parent = await h.group(h.cwd, [h.session.id, 'inactive']);
+	h.services.profileContext = { name: 'web' };
+	await changeDate(h, 25);
+	const original = await h.memoryDir();
+	await h.cd('frontend');
+	const other = { path: await realpath(h.cwd), sessionIds: ['other'] };
+	h.session.header.cwd = h.cwd;
+	h.services.workspaceRegistry.list = () => [other, parent];
+	h.services.sessionQuery = { observeSession: async () => ({ header: { cwd: h.cwd } }) };
+	assert.equal((await panelData(h, { sessionId: 'other' })).total, 0);
+	assert.equal((await panelData(h, { sessionId: 'inactive' })).items[0].text, date(25).text);
+	await h.panel({ sessionId: 'inactive' }, openFolder);
+	assert.deepEqual(h.opened, [original]);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+	assert.match(await h.execute({ command: 'view', path: 'MEMORY.md' }), /2026-12-25/u);
+	assert.match(await h.execute({ command: 'search', query: '2026' }), /2026-12-25/u);
+	await h.execute({ command: 'create', path: 'notes/plan.md', file_text: 'one library' });
+	assert.equal(await readFile(join(original, 'notes/plan.md'), 'utf8'), 'one library');
+	await automatic(h, preference.text, preference);
+	assert.deepEqual(input(h.requests.at(-1)).saved.map(item => item.text), [date(25).text]);
+	assert.equal((await panelData(h)).total, 2);
+	assert.equal((await panelData(h, { sessionId: 'other' })).total, 0);
+	const status = await panelData(h, { updates: 1 });
+	parent.sessionIds.shift();
+	other.sessionIds.push(h.session.id);
+	const empty = await h.turn();
+	assert.equal(empty.source.count, 0);
+	assert.doesNotMatch(empty.text, /紫色|2026-12-25/u);
+	assert.notEqual((await panelData(h, { updates: 1 })).stamp, status.stamp);
+	await assert.rejects(h.execute({ command: 'view', path: 'notes/plan.md' }), /does not exist/u);
+	await automatic(h, date(30).text, date(30));
+	assert.deepEqual(input(h.requests.at(-1)).saved, []);
+	assert.equal((await panelData(h)).items[0].text, date(30).text);
+	assert.equal((await panelData(h, { sessionId: 'inactive' })).total, 2);
+	assert.doesNotMatch(await readFile(join(original, 'MEMORY.md'), 'utf8'), /2026-12-30/u);
+});
+
+test('missing Web membership silently skips prompts, model calls, file operations and panel actions', async t => {
+	const h = await simulate(t, { projectRootMarkers: ['..'] });
+	h.workingDirectory.defaultDirectory = h.cwd;
+	h.session.header.cwd = h.cwd;
+	h.services.profileContext = { name: 'web' };
+	for (const registry of [undefined, { list: () => [] }, { list() { throw Error('not available'); } }]) {
+		h.services.workspaceRegistry = registry;
+		assert.equal(await h.turn({ text: preference.text, modelSelection }), undefined);
+		await h.complete('收到');
+		for (const args of [{ command: 'save', ...preference }, { command: 'view', path: 'MEMORY.md' },
+			{ command: 'create', path: 'notes/test.md', file_text: 'sample' }]) {
+			assert.match(await h.execute(args), /No verified workspace/u);
+		}
+		assert.equal((await h.panel({ manage: 1 })).status, 404);
+		assert.equal((await h.panel({}, openFolder)).status, 404);
+	}
+	assert.deepEqual(h.opened, []);
+	assert.deepEqual(h.requests, []);
+	assert.deepEqual(h.warnings, []);
+	await absent(join(h.dshHome, 'projects'));
+	await h.group();
+	assert.equal((await h.turn()).source.count, 0);
+	assert.match(await changeDate(h, 25), /^Saved/u);
+});
+
+test('workspace changes during model preparation or an empty first extraction never create or redirect a library', async t => {
+	for (const when of ['before-end', 'preparing', 'answering', 'signalled']) {
+		const h = await simulate(t);
+		await h.group();
+		await h.cd('other');
+		const enter = Promise.withResolvers();
+		const release = Promise.withResolvers();
+		if (when === 'preparing') {
+			const prepare = h.llm.prepareCall.bind(h.llm);
+			h.llm.prepareCall = async (...args) => {
+				const call = await prepare(...args);
+				await h.group();
+				return call;
+			};
+		}
+		h.respond(() => {
+			enter.resolve();
+			return release.promise;
+		});
+		await h.turn({ text: preference.text, modelSelection });
+		if (when === 'before-end') await h.group();
+		const work = h.complete('收到');
+		if (when === 'answering' || when === 'signalled') {
+			await enter.promise;
+			await h.group();
+			if (when === 'signalled') {
+				h.emit('workspace-root/change', { cwd: h.cwd });
+				assert.ok(h.requests[0].signal.aborted);
+			}
+		}
+		release.resolve(reply([preference]));
+		await work;
+		assert.equal(h.requests.length, ['answering', 'signalled'].includes(when) ? 1 : 0, when);
+		const page = await panelData(h);
+		assert.equal(page.total, 0);
+		assert.equal(page.canRetry, false);
+		assert.deepEqual((await panelData(h, { updates: 1 })).updates, []);
+		await absent(join(h.dshHome, 'projects'));
+	}
+});
+
+test('a pending tool save and a failed review cannot cross a UI membership change', async t => {
+	const h = await simulate(t);
+	const parent = h.cwd;
+	await h.group();
+	await changeDate(h, 25);
+	const before = await index(h);
+	await h.cd('other');
+	const enter = Promise.withResolvers(), release = Promise.withResolvers();
+	h.respond(() => {
+		enter.resolve();
+		return release.promise;
+	});
+	await h.turn({ modelSelection });
+	const manual = h.execute({ command: 'save', ...preference });
+	await enter.promise;
+	await h.group();
+	release.resolve(review());
+	await assert.rejects(manual, /stale/u);
+	assert.equal((await panelData(h)).total, 0);
+	await h.group(parent);
+	assert.equal(await index(h), before);
+	h.respond(() => 'invalid');
+	await h.turn({ text: preference.text, modelSelection });
+	await h.complete('收到');
+	assert.equal((await panelData(h)).canRetry, true);
+	await h.group();
+	assert.equal((await panelData(h)).canRetry, false);
+	await post(h, 'retry', {}, 409);
+	h.emit('working-directory/change', {});
+	await h.group(parent);
+	assert.equal((await panelData(h)).canRetry, false);
+	assert.equal(h.requests.length, 2);
+	assert.equal(await index(h), before);
+});
+
+test('an inactive session cannot expose a previous workspace if its group changes while DSH loads rules', async t => {
+	const h = await simulate(t);
+	const owner = await h.group(h.cwd, [h.session.id, 'inactive']);
+	await changeDate(h, 25);
+	await h.cd('other');
+	const other = await realpath(h.cwd);
+	h.services.sessionQuery = {
+		async readSurface() {
+			owner.path = other;
+			return { events: [] };
+		},
+	};
+	const response = await h.panel({ sessionId: 'inactive', manage: 1 });
+	assert.equal(response.status, 409);
+	assert.doesNotMatch(await response.text(), /2026-12-25/u);
+	assert.equal((await panelData(h, { sessionId: 'inactive' })).total, 0);
+});
+
+test('losing a verified workspace retires a visible reminder once and leaves the original chat intact', async t => {
+	const h = await simulate(t);
+	const owner = await h.group();
+	await changeDate(h, 25);
+	const previous = await h.turn();
+	assert.match(previous.text, /2026-12-25/u);
+	owner.sessionIds = [];
+	const cleared = await h.turn();
+	assert.equal(cleared.source.count, 0);
+	assert.match(cleared.text, /[Dd]isregard.*earlier project memory/u);
+	assert.doesNotMatch(cleared.text, /2026-12-25|\/projects\//u);
+	assert.equal(await h.turn(), undefined);
+	assert.ok(h.session.surface.nodes.some(id => h.session.eventAt(id).data?.source?.digest === previous.source.digest));
+	owner.sessionIds.push(h.session.id);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+});
+
+test('a blocked library yields the turn and a late preload cannot start an extraction', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+	const locked = Promise.withResolvers(), release = Promise.withResolvers();
+	const blocker = withDirectoryLock(dirname(await h.memoryDir()), () => {
+		locked.resolve();
+		return release.promise;
+	});
+	await locked.promise;
+	const safety = setTimeout(release.resolve, 5000);
+	try {
+		const result = await h.turn({ text: preference.text, modelSelection });
+		assert.equal(result?.source.count, 0);
+		assert.doesNotMatch(result.text, /2026-12-25/u);
+	} finally {
+		clearTimeout(safety);
+		release.resolve();
+		await blocker;
+	}
+	await h.complete('收到');
+	assert.deepEqual(h.requests, []);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+	assert.equal((await panelData(h)).total, 1);
+});
+
+test('a checkout event keeps the browser group, but a real reassignment fences late saves and drafts', async t => {
+	const h = await simulate(t);
+	const owner = await h.group();
+	h.respond(() => reply([preference]));
+	await h.turn({ text: preference.text, modelSelection });
+	await h.cd('checkout');
+	h.emit('workspace-root/change', { cwd: h.cwd });
+	await h.complete('收到');
+	assert.equal(h.requests.length, 1);
+	assert.equal((await panelData(h)).items[0].text, preference.text);
+	const original = await h.memoryDir();
+	await h.turn({ modelSelection });
+	owner.path = await realpath(h.cwd);
+	const scratch = { command: 'create', path: 'notes/sample.md', file_text: 'old workspace' };
+	await assert.rejects(h.execute(scratch), /stale/u);
+	h.emit('workspace-root/change', { cwd: h.cwd });
+	await assert.rejects(changeDate(h, 25), /stale/u);
+	await assert.rejects(h.execute(scratch), /stale/u);
+	assert.equal((await panelData(h)).total, 0);
+	assert.equal(await resolveProjectLocation({ dshHome: h.dshHome, projectRoot: h.cwd, create: false }), undefined);
+	assert.equal((await h.turn()).source.count, 0);
+	assert.match(await changeDate(h, 25), /^Saved/u);
+	assert.doesNotMatch(await readFile(join(original, 'MEMORY.md'), 'utf8'), /2026-12-25/u);
+});
+
+test('without preload a checkout keeps the assigned group and successive tool calls cannot follow a mid-turn reassignment', async t => {
+	const h = await simulate(t, { maxBytes: 0 });
+	const owner = await h.group();
+	const original = owner.path;
+	h.emit('turn/start', { turn: 1 });
+	await h.cd('checkout');
+	h.emit('workspace-root/change', { cwd: h.cwd });
+	assert.match(await changeDate(h, 25), /^Saved/u);
+	const first = await h.memoryDir();
+	owner.path = await realpath(h.cwd);
+	await assert.rejects(h.execute({ command: 'save', ...preference }), /stale/u);
+	await assert.rejects(h.execute({ command: 'create', path: 'notes/idea.md', file_text: 'old context' }), /stale/u);
+	assert.equal(await resolveProjectLocation({ dshHome: h.dshHome, projectRoot: h.cwd, create: false }), undefined);
+	h.emit('turn/start', { turn: 2 });
+	assert.match(await h.execute({ command: 'save', ...preference }), /^Saved/u);
+	assert.match(await index(h), /紫色/u);
+	assert.doesNotMatch(await readFile(join(first, 'MEMORY.md'), 'utf8'), /紫色/u);
+	h.emit('turn/start', { turn: 3 });
+	await h.execute({ command: 'view', path: 'MEMORY.md' });
+	owner.path = original;
+	await assert.rejects(h.execute({ command: 'search', query: '2026' }), /stale/u);
+});
+
+test('the first tool read binds a CLI turn even when loading is off and there is no library yet', async t => {
+	const h = await simulate(t, { maxBytes: 0 });
+	h.emit('turn/start', { turn: 1 });
+	await h.execute({ command: 'view', path: 'MEMORY.md' });
+	await h.select('other');
+	await assert.rejects(changeDate(h, 25), /stale/u);
+	await absent(join(h.dshHome, 'projects'));
+});
+
+test('losing a Web group cancels an in-flight extraction without waiting for an uncooperative model', async t => {
+	const h = await simulate(t);
+	const group = await h.group();
+	const entered = Promise.withResolvers(), release = Promise.withResolvers();
+	h.respond(() => {
+		entered.resolve();
+		return release.promise;
+	});
+	await h.turn({ text: preference.text, modelSelection });
+	const work = h.complete('收到');
+	await entered.promise;
+	group.sessionIds = [];
+	try {
+		await h.turn();
+		assert.equal(h.requests[0].signal.aborted, true);
+	} finally {
+		release.resolve(reply([preference]));
+		await work;
+	}
+	group.sessionIds.push(h.session.id);
+	assert.equal((await panelData(h)).canRetry, false);
+	await absent(join(h.dshHome, 'projects'));
+});
+
+test('opening and editing a different group clears the previous retry even before the next turn', async t => {
+	const h = await simulate(t);
+	const parent = await h.group();
+	const first = parent.path;
+	await h.cd('sibling');
+	const second = await realpath(h.cwd);
+	parent.path = second;
+	await changeDate(h, 25);
+	const item = (await panelData(h)).items[0];
+	parent.path = first;
+	h.respond(() => 'invalid');
+	await h.turn({ text: preference.text, modelSelection });
+	await h.complete('收到');
+	assert.equal((await panelData(h)).canRetry, true);
+	parent.path = second;
+	await post(h, 'edit', { id: item.id, ...date(29) });
+	parent.path = first;
+	assert.equal((await panelData(h)).canRetry, false);
+	await post(h, 'retry', {}, 409);
+	assert.equal(h.requests.length, 1);
+});
+
+test('a pre-release 0.8 alias retains its formal record and pending decision without another migration', async t => {
+	const h = await simulate(t);
+	await submit(h);
+	const root = dirname(await h.memoryDir());
+	const alias = join(h.dshHome, 'old-directory-name');
+	await symlink(h.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
+	const legacy = join(dirname(root), encodeProjectSlug(alias));
+	await rename(root, legacy);
+	await writeFile(join(legacy, '.project.json'), JSON.stringify({ path: alias }));
+	const state = join(legacy, '.memory-state/state.json');
+	const old = await readFile(state, 'utf8');
+	h.newSession();
+	await h.group();
+	assert.equal(await h.memoryDir(), join(legacy, 'memory'));
+	assert.match((await h.turn()).text, /2026-12-25/u);
+	const panel = await panelData(h);
+	assert.equal(panel.pendingReviewCount, 1);
+	assert.equal(panel.migration, undefined);
+	assert.equal(await readFile(state, 'utf8'), old);
+	await post(h, 'accept', { id: panel.reviews[0].id });
+	assert.match(await index(h), /2026-12-29/u);
+	await absent(root);
+	await absent(join(h.dshHome, 'backups'));
+});
+
+for (const action of ['undo', 'rollback', 'rebuild', 'open-backup']) {
+	test('a last-moment workspace change cancels ' + action, async t => {
+		const h = await simulate(t, { indexFile: 'PREVIOUS.md' });
+		const owner = await h.group();
+		const dir = await h.memoryDir();
+		if (action === 'rollback' || action === 'open-backup') {
+			await legacyLibrary(h);
+			await h.turn();
+			await migratedPage(h);
+		} else {
+			await changeDate(h, 25);
+			if (action === 'rebuild') await writeFile(join(dir, 'MEMORY.md'), '');
+		}
+		const page = await panelData(h);
+		const before = await index(h);
+		const transaction = join(dirname(dir), '.memory-state/transactions');
+		const state = join(dirname(dir), '.memory-state/state.json');
+		const previous = await readFile(state, 'utf8');
+		await h.cd('next');
+		const other = await realpath(h.cwd);
+		if (action === 'open-backup') {
+			h.services.desktopFiles.canOpen = () => {
+				owner.path = other;
+				return true;
+			};
+		} else {
+			h.services.workspaceRegistry.list = () => {
+				if (readdirSync(transaction).some(name => name.startsWith('.dsh-automemory-tmp-'))) owner.path = other;
+				return [owner];
+			};
+		}
+		const params = action === 'open-backup' ? {} : { id: action === 'undo' ? page.undo.id : page.version };
+		await post(h, action, params, 409);
+		assert.equal(owner.path, other);
+		assert.deepEqual(h.opened, []);
+		assert.equal(await readFile(join(dir, 'MEMORY.md'), 'utf8'), before);
+		assert.equal(await readFile(state, 'utf8'), previous);
+		assert.equal(await resolveProjectLocation({ dshHome: h.dshHome, projectRoot: other, create: false }), undefined);
+	});
+}
+
+test('the registry lock cannot allocate a first identity for a session that changed groups while waiting', async t => {
+	for (const via of ['panel', 'save', 'draft']) {
+		const h = await simulate(t);
+		const owner = await h.group();
+		await h.cd('other');
+		const other = await realpath(h.cwd);
+		const projects = join(h.dshHome, 'projects');
+		h.services.workspaceRegistry.list = () => {
+			if (existsSync(join(projects, '.dsh-automemory.lock'))) owner.path = other;
+			return [owner];
+		};
+		if (via === 'panel') assert.equal((await h.panel({}, openFolder)).status, 409);
+		else if (via === 'save') await assert.rejects(changeDate(h, 25), /stale/u);
+		else await assert.rejects(h.execute({ command: 'create', path: 'notes/idea.md', file_text: 'draft' }), /stale/u);
+		assert.equal(owner.path, other);
+		assert.deepEqual(h.opened, []);
+		assert.deepEqual(await readdir(projects), []);
+	}
 });
 
 test('disabled preload leaves structured tools, local checks, review and a zero context counter', async (t) => {
@@ -1395,6 +1844,7 @@ test('a model call never holds the project lock. A benign new fact retries once 
 	await h.turn();
 	const first = h.complete('ok');
 	await start.promise;
+	await h.group();
 	await h.cd('nested');
 	const page = await panelData(h);
 	assert.equal(page.pending, true);
@@ -2431,10 +2881,7 @@ test('plugin schema defaults match every field of the installed profile patch', 
 	const fields = [...patch.matchAll(/^ {8}(\w+):(?: (.+))?$/gmu)];
 	assert.deepEqual(fields.map(([, key]) => key).sort(), Object.keys(config).sort());
 	for (const [, name, value] of fields) {
-		if (name === 'projectRootMarkers') {
-			assert.deepEqual(config[name], ['.git']);
-			assert.match(patch, /projectRootMarkers:\s+- \.git/u);
-		} else assert.equal(value, config[name] === '' ? "''" : String(config[name]), name);
+		assert.equal(value, config[name] === '' ? "''" : String(config[name]), name);
 	}
 });
 
@@ -2456,7 +2903,6 @@ test('route, byte and timer validation rejects invalid runtime values', () => {
 		['indexFile', 'notes.txt'],
 		['indexFile', 'memory.md '],
 		['indexFile', '.md'],
-		['projectRootMarkers', ['..']],
 	])
 		assert.throws(() => apply({}, { [name]: value }), new RegExp(name));
 });

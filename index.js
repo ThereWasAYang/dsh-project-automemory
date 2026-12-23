@@ -23,9 +23,10 @@ import z from '@deepseek-ai/schemastery';
 import zh from './locale/zh.json' with { type: 'json' };
 import en from './locale/en.json' with { type: 'json' };
 import { createMemoryTool } from './lib/tool.js';
-import { findProjectRoot, memoryPathParts, resolveProjectLocation } from './lib/paths.js';
+import { sameLocation, sessionWorkspace } from './lib/workspace.js';
+import { memoryPathParts, resolveProjectLocation } from './lib/paths.js';
 import { installUpgrades } from './lib/upgrade.js';
-import { projectReminder } from './lib/context.js';
+import { projectReminder, retireReminder } from './lib/context.js';
 import { installAutoExtraction } from './lib/extract.js';
 import { createExtractionUsage } from './lib/extraction-usage.js';
 import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
@@ -43,12 +44,10 @@ const DEFAULT_RECENT_COUNT = 5;
 const MAX_TIMEOUT_MS = 2147483647;
 const DEFAULT_MAX_BYTES = 16384;
 const DEFAULT_MAX_SOURCE_BYTES = 262144;
-const DEFAULT_PROJECT_ROOT_MARKERS = ['.git'];
 const DEFAULT_INDEX_FILE = 'MEMORY.md';
 
 const byteBudget = (min, value) => z.number().min(min).max(Number.MAX_SAFE_INTEGER).step(1).default(value).volatile();
 const filename = String.raw`(?!\s)(?!(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$))(?!.*[.\s]$)[^/\\<>:"|?*\p{Cc}]+`;
-const markerName = new RegExp('^' + filename + '$', 'iu');
 const indexName = new RegExp(String.raw`^(?!AUTO_MEMORY\.md$)(?!\.dsh-automemory-tmp-)${filename}\.md$`, 'iu');
 const routeId = /^[^\p{Cc}]*$/u;
 
@@ -56,7 +55,6 @@ const routeId = /^[^\p{Cc}]*$/u;
 export const Config = z.object({
   maxBytes: byteBudget(0, DEFAULT_MAX_BYTES),
   maxSourceBytes: byteBudget(1, DEFAULT_MAX_SOURCE_BYTES),
-  projectRootMarkers: z.array(z.string().pattern(markerName)).min(1).default(DEFAULT_PROJECT_ROOT_MARKERS).volatile(),
   indexFile: z.string().pattern(indexName).default(DEFAULT_INDEX_FILE).volatile(),
   autoExtract: z.boolean().default(true).volatile(),
   extractProvider: z.string().pattern(routeId).default('').volatile(),
@@ -108,10 +106,6 @@ function resolveRuntimeConfig(rowConfig) {
   if (!Number.isInteger(recentMemoryCount) || recentMemoryCount < 1 || recentMemoryCount > MAX_RECENT_COUNT) {
     throw new TypeError(`project-memory: recentMemoryCount must be an integer from 1 to ${MAX_RECENT_COUNT}`);
   }
-  const markers = rowConfig?.projectRootMarkers ?? DEFAULT_PROJECT_ROOT_MARKERS;
-  if (!Array.isArray(markers) || markers.length === 0 || markers.some((marker) => typeof marker !== 'string' || !markerName.test(marker))) {
-    throw new TypeError('project-memory: projectRootMarkers must be a non-empty array of directory names');
-  }
   const indexFile = rowConfig?.indexFile ?? DEFAULT_INDEX_FILE;
   if (typeof indexFile !== 'string' || !indexName.test(indexFile)) {
     throw new TypeError('project-memory: indexFile must name a top-level Markdown file other than AUTO_MEMORY.md');
@@ -133,7 +127,6 @@ function resolveRuntimeConfig(rowConfig) {
     maxExtractAnswerBytes,
     autoExtractTimeoutMs,
     recentMemoryCount,
-    projectRootMarkers: [...markers],
     indexFile,
     dshHome,
     homeDisplay: dshHomeDisplay(dshHome),
@@ -181,6 +174,34 @@ export function apply(ctx, rowConfig) {
   });
 }
 
+// Workspace resolution and snapshot reads are best effort. A sleeping
+// volume or a contended library must never hold the conversation open.
+// Only the caller may install the result, so a late lookup cannot start work.
+async function preload(ctx, config, session, modelSelection, parent) {
+  const signal = AbortSignal.any([parent, AbortSignal.timeout(1500)]);
+  async function read() {
+    const projectRoot = await sessionWorkspace(ctx, session);
+    if (!projectRoot) return null;
+    signal.throwIfAborted();
+    const source = { dshHome: config.dshHome, projectRoot, create: false, preview: true };
+    const location = await resolveProjectLocation(source);
+    if (location.projectRoot && location.projectRoot !== projectRoot) return;
+    const reminder = await projectReminder(config, session, location, signal, modelSelection);
+    signal.throwIfAborted();
+    if (location.memoryDir && !sameLocation(location, await resolveProjectLocation(source))) return;
+    if (await sessionWorkspace(ctx, session) !== projectRoot) return null;
+    return { projectRoot, location, reminder };
+  }
+  const { promise, resolve } = Promise.withResolvers();
+  const abort = () => resolve(undefined);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([read(), promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 function activate(ctx, settings, paused, usage) {
   const config = { ...settings, upgrades: installUpgrades(ctx, settings) };
   const pending = new Map();
@@ -200,13 +221,16 @@ function activate(ctx, settings, paused, usage) {
       // such a turn when the entering step is empty).
       if (step !== 1 || messages.length === 0) return decision;
       const { session } = agent;
-      const cwd = ctx.workingDirectory.get(session);
-      const projectRoot = await findProjectRoot(cwd, config.projectRootMarkers);
-      signal.throwIfAborted();
-      const location = await resolveProjectLocation({ dshHome: config.dshHome, projectRoot, create: false, preview: true });
-      extraction.begin(session, { turn, cwd, projectRoot, memoryDir: location.memoryDir }, modelSelection);
-      const reminder = await projectReminder(config, session, location, signal, modelSelection);
-      signal.throwIfAborted();
+      const loaded = await preload(ctx, config, session, modelSelection, signal).catch(() => {
+        if (!signal.aborted) ctx.logger.warn('project-memory: unable to read project memory');
+      });
+      if (signal.aborted) return decision;
+      if (loaded === null) extraction.observeWorkspace(session, undefined);
+      if (loaded) {
+        const { projectRoot, location } = loaded;
+        extraction.begin(session, { turn, projectRoot, slug: location.slug, memoryDir: location.memoryDir }, modelSelection);
+      }
+      const reminder = loaded ? loaded.reminder : retireReminder(session);
       if (!reminder?.text) return decision;
       const message = createUserMessage({ content: [{ type: 'text', text: reminder.text }], source: reminder.source });
       return { ...decision, messages: [...decision.messages, message] };

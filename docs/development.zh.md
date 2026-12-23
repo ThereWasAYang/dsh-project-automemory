@@ -15,6 +15,8 @@ npm run check:pack
 
 CI 在 Windows、macOS 和 Ubuntu 执行测试与打包检查。文件系统测试会使用临时目录、符号链接和并发写入。要在已装好 DSH 同版本依赖的隔离副本中核对真实接口，可设置环境变量 `DSH_TEST_REAL_PEERS=1`，再运行 `node --test test/plugin.test.mjs`。
 
+`lib/workspace.js` 统一解析工作区。Web 按宿主 `workspaceRegistry.list()` 中的 `sessionIds` 找到会话所属分组，使用分组的 `path`。无工作区列表的命令行使用宿主明确提供的本地目录。验证时让父目录、子目录和相邻目录共用一个仓库，覆盖执行目录与分组路径分离、同路径多会话、历史面板、首条写入前切换和不同工作区的旧库回退。预加载最多等待 1.5 秒，超时的迟到结果不得启动抽取或替换后续快照。
+
 用独立的临时 `DSH_HOME` 和合成项目做升级、回退与崩溃恢复测试。核对第 256 和 257 条、3,000 条中文索引、跨会话的 10 个待确认位置及失效按钮。界面需覆盖窄窗、折叠、暂停、离线、版本检查、统计、设置和撤销。模拟模型的判定用于验证程序行为，真实模型的误记和漏记率应另测。
 
 运行 `node --test test/upgrade.test.mjs` 可专测旧库升级、原件 ZIP 回读、跨进程抢锁、空间不足和强制中断恢复。测试只使用临时目录。覆盖静默完成、受限重试、旧版复合提案退出、原包损坏、回退前新版 ZIP 的写入失败与崩溃后双包复核。解压互操作检查在 macOS 调用 `ditto`，Windows 调用 PowerShell `Expand-Archive`，Linux 调用 Python 3 的 `zipfile`。运行插件本身只需要 Node 内置的文件和 ZIP 编码相关能力。
