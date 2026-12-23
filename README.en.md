@@ -10,7 +10,7 @@ Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a
 - **Decide what changes.** For a clear change to a single fact, choose to update or keep it in the Session panel. A count remains in the session header when the panel is closed. The existing fact stays in effect until you decide.
 - **Manage the library.** Filter by people, experience, project or reference, inspect source sessions and dates, pause extraction and undo the latest update. Upgrades verify a per-project ZIP and migrate old notes locally without requiring any input.
 
-> This working tree contains **0.8.0 in development**. [Install the local folder](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#install-a-local-folder) to try it. [Review the migration steps](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate) for 0.7.0 projects.
+> **Upgrading from 0.7.0?** Existing notes are backed up and migrated locally. If subfolders in one repository used to share notes, open the original parent workspace to find them. [Upgrade and recovery](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate) · [0.8.0 changelog](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.md#080--2026-12-23)
 
 ## Install
 
@@ -20,7 +20,7 @@ Use **Node.js 24+** and **DSH `^0.3.0-rc.2`**. In **Plugins → Add plugin**, se
 dsh-project-automemory
 ```
 
-> **Cost and privacy.** Optional model reviews are on by default. The plugin can send excerpts from the current exchange, saved notes including their details and applicable instructions loaded by DSH in multiple requests. A dedicated model may use a different provider. Disable **Automatic extraction and review** for local-only checks on explicit saves. Keep secrets out of memory.
+> **Cost and privacy.** Optional model reviews are on by default. Extraction and review can send the current exchange, saved notes including their details, and applicable instructions loaded by DSH in multiple requests. A dedicated model may use a different provider. Disable **Automatic extraction and review** for local-only checks on explicit saves. Keep secrets out of memory.
 
 ## Verify your first note
 

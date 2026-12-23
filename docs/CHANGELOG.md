@@ -2,18 +2,47 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
-## 0.8.0 (unreleased)
+## 0.8.0 — 2026-12-23
 
-- Use the workspace path shown in DSH for each memory library. Retire project root markers and [upgrade existing libraries in place](installation.md#update-and-migrate). Separate workspaces within one repository now keep independent notes.
-- **Restore defaults** at the top of Configuration applies the plugin defaults in one click, even with invalid edits or a missing model. Memories are kept.
-- Set separate user input and final reply limits, both 4 KiB by default. The right panel shows the active limit. Longer user input skips extraction. A longer reply is omitted in full. Increasing the limits may increase token usage and latency.
-- Remove optional tool verification summaries from background extraction. Existing `extractToolTrace` settings are ignored. No action is needed.
-- [Experience](extraction.md#how-experience-is-recorded) covers corrections, confirmed approaches and reusable solutions. The main model is prompted to save the problem and verified solution together when one problem in the same task takes at least three attempts.
-- Unify project memory in four categories with source and time metadata. [Automatic upgrades](installation.md#update-and-migrate) verify a per-project ZIP and create no review tasks. Inspect history, retry or roll back on demand. Rollback verifies a separate backup of current notes first.
-- Resolve conflicts in the [Session panel](memory.md#session-panel) or session header. Each project retains its latest ten proposals across conversations.
-- Preload up to 256 valid index entries. Search all formal notes. Pending changes, raw provenance and backups stay outside agent retrieval.
-- Use one decision path for explicit saves and extraction. Filter, edit, confirm deletions, recheck changes and undo moves between categories. Details, batches and supplementary extraction may increase model usage.
-- Check compatible npm updates, reuse verified macOS path aliases, handle AppleDouble metadata for locks on exFAT, and let one-shot headless reviews finish before shutdown.
+**Each DSH workspace now has its own memory library.** Explicit saves and background extraction share one index. You decide whether to update an existing fact when a new one conflicts with it. Backups and migration run locally.
+
+### Before upgrading from 0.7.0
+
+1. **Keep your existing `DSH_HOME` and `indexFile`.** Stop any DSH processes that could still write to the old library. Update the plugin and restart DSH. You can continue chatting without moving files, sorting notes or approving imports. Migration makes no model calls and runs even when automatic extraction is off.
+2. **If a subfolder looks empty, open the original parent workspace.** Suppose sessions under `/app/web` and `/app/api` used to share the `/app` library. Open `/app` in DSH to find those notes. The child workspaces keep independent libraries. The plugin never splits or copies shared notes into them.
+3. **Find originals under Project memory → Backup and recovery.** The plugin creates a ZIP for each old library, reopens it and verifies each file. A failed backup leaves the old index intact. The migration report identifies material kept only in the backup, including unresolved conflicts and notes that could not be reliably classified. Keep the unencrypted ZIP private. [Upgrade and recovery guide](installation.md#update-and-migrate)
+
+### Workspaces and files
+
+- Memory follows the path of the workspace that contains the session in the DSH sidebar. Sessions in that workspace share notes. Changing the execution directory temporarily or adding or removing `.git` leaves the library unchanged. Command-line hosts without a workspace list use the explicit local session path supplied by DSH. If ownership is unclear, the conversation continues without memory access.
+- Migration combines the old explicit index and managed `AUTO_MEMORY.md` entries in `MEMORY.md`. It merges duplicates and keeps a single reliable explicit fact over a conflicting automatic note in the same scope. After migration, both entry points use the same checks and the separate automatic index is retired.
+- Each `MEMORY.md` entry has a short description and a file path. Details live in `Character`, `experience`, `project` or `reference`. Each note can show its source session, extraction time and last edit. Unknown historical sources stay unset. [Directory structure](memory.md#memory-directory)
+- Up to **256 valid index entries** load per turn. Headings and blank lines do not count. The assistant can still search the entire saved library and read details on demand. Pending proposals, raw headers and backups stay out of preloading and formal search.
+
+### Reviewing changes during a conversation
+
+- If an acceptance date changes from the 25th to the 29th, the [Session panel](memory.md#session-panel) shows the saved date alongside the proposed change. Choose **Update memory** or **Keep current**. The 25th stays in effect until you decide. Ambiguous changes leave the original untouched.
+- Proposals live in `TEMP_MEMORY/` and survive closing the panel, further turns and restarts. Each workspace keeps its **10 most recent** pending decisions across sessions. Older proposals drop out. You can also review them from the session header. Assistant requests to delete saved notes require confirmation. Deletion cannot be undone.
+- Filter by category, search summaries and details, inspect sources, edit notes or undo the latest eligible update. You can also rebuild the index. Rolling back a library verifies a separate ZIP of the current version first. The restored library stays read-only until you migrate it again. Rollback does not change the installed plugin version.
+
+### Extraction, privacy and settings
+
+- The main model is prompted to save a problem and its verified solution together under [Experience](extraction.md#how-experience-is-recorded) when the same problem takes at least three attempts in one task. Corrections and methods you explicitly endorse also qualify. Diagnostics and repeated checks do not count as new attempts.
+- Automatic extraction uses the current turn’s user messages and eligible final answer. Tool execution summaries have been removed. Each input defaults to **4 KiB** of UTF-8 text. Oversized user input skips extraction for that turn. If only the answer is too long, it is omitted in full. A brief explanation in the panel clears next turn. The original conversation is unchanged.
+- [Semantic checks](extraction.md#what-gets-sent) can send saved summaries, details and applicable workspace instructions to the selected model. Large libraries may require multiple requests. Raising the limits may increase token usage and latency. Turn off **Automatic extraction and review** to stop auxiliary calls while keeping explicit saves available.
+- [Restore defaults](configuration.md#save-and-reset) saves immediately, enables preloading and automatic extraction, and follows the session model. Saved notes, pending decisions and backups are preserved. Eligible npm installations can display a compatible stable update. You decide when to install it.
+
+| Previous setting or workflow | Behavior in 0.8.0 |
+| --- | --- |
+| Project root markers and `extractToolTrace` | Removed from settings. Existing values are ignored |
+| `maxBytes` | Zero disables preloading and background extraction. Positive values enable entry-based preloading and no longer truncate the index at a byte count |
+| `maxAutoMemoryBytes` and `indexFile` | The former remains for compatibility. The latter identifies the legacy index during migration. The old automatic file limit no longer evicts saved notes |
+| Custom scripts and instructions | Use `memory save` to propose a fact. Direct file edits are limited to handwritten `notes/*.md` drafts. [Tool commands](memory.md#tool-commands) |
+
+### Reliability fixes
+
+- Switching workspaces cancels obsolete work. The plugin rechecks ownership before saving, approving, undoing or rolling back changes. Preloading yields after 1.5 seconds if storage is slow or busy. One-shot headless sessions wait for active reviews to finish or time out.
+- Fix split libraries caused by macOS path aliases, case-sensitive external volumes and exFAT metadata interfering with locks. Damage to an unrelated library no longer blocks new workspaces.
 
 ## 0.7.0 — 2026-12-20
 

@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [English](installation.md) · [插件配置](configuration.zh.md)
 
-需要 Node.js 24 或更高版本和 DSH `^0.3.0-rc.2`。请在要使用的配置档案（profile）中安装。0.8.0 开发版已在 DSH 0.3.0-rc.4 上验证。
+需要 Node.js 24 或更高版本和 DSH `^0.3.0-rc.2`。请在要使用的配置档案（profile）中安装。0.8.0 已在 DSH 0.3.0-rc.4 上验证。
 
 ## 从 npm 安装
 
@@ -22,7 +22,7 @@ dsh plugin --profile <profile> add dsh-project-automemory
 dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-需要固定版本时，在 Git 地址后追加已发布的标签，例如 `#v0.7.0`。该示例会安装旧版。使用 `plugin_manager` 时也可以把完整 Git 地址作为 `target`。
+需要固定版本时，在 Git 地址后追加已发布的标签，例如 `#v0.8.0`。使用 `plugin_manager` 时也可以把完整 Git 地址作为 `target`。
 
 ## 从本地目录安装
 
@@ -36,7 +36,13 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ## 更新和迁移
 
-**当前 0.8.0 为本地开发版。** 从 npm 或 Git 安装时请核对实际版本。对于已安装的可更新 npm 包，打开项目记忆面板时可通过 DSH 的插件管理服务查询兼容正式版。每个配置档案在本浏览器缓存成功查询至多 24 小时。取高于当前版本的最高兼容正式版。选择忽略或前往插件管理后不再提示该版本。仅关闭面板会保留提醒。离线恢复后可重新查询。固定 Git 来源和本地开发目录不参与。插件不自动安装。离线或宿主未提供相应服务时仍可使用记忆。
+**升级 npm 安装的插件**　先退出使用旧版插件的 DSH 进程。将下面的 `web` 换成已安装插件的配置档案名。更新后重新启动 DSH，确认插件版本为 `0.8.0`。若多个配置档案共用同一份记忆，请一并更新，避免旧版继续写入。
+
+```bash
+dsh plugin --profile web add dsh-project-automemory@0.8.0
+```
+
+对于已安装的可更新 npm 包，打开项目记忆面板时可通过 DSH 的插件管理服务查询兼容正式版。每个配置档案在本浏览器缓存成功查询至多 24 小时。取高于当前版本的最高兼容正式版。选择忽略或前往插件管理后不再提示该版本。仅关闭面板会保留提醒。离线恢复后可重新查询。固定 Git 来源和本地开发目录不参与。插件不自动安装。离线或宿主未提供相应服务时仍可使用记忆。
 
 ### 从 0.7.0 升级
 

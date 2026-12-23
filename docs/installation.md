@@ -2,7 +2,7 @@
 
 [Back to the overview](../README.en.md) · [中文](installation.zh.md) · [Configuration](configuration.md)
 
-Use Node.js 24 or later and DSH `^0.3.0-rc.2`. Install the plugin in the profile you actually use. The 0.8.0 development version was tested with DSH 0.3.0-rc.4.
+Use Node.js 24 or later and DSH `^0.3.0-rc.2`. Install the plugin in the profile you actually use. Version 0.8.0 was tested with DSH 0.3.0-rc.4.
 
 ## Install from npm
 
@@ -22,7 +22,7 @@ Choose Git in the plugin installer and enter `https://github.com/ThereWasAYang/d
 dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-automemory.git
 ```
 
-To pin a published release, append a tag such as `#v0.7.0` to the Git URL. This example pins the previous release. You can also pass the full Git URL to `plugin_manager` as the target.
+To pin a published release, append a tag such as `#v0.8.0` to the Git URL. You can also pass the full Git URL to `plugin_manager` as the target.
 
 ## Install a local folder
 
@@ -36,7 +36,13 @@ Reinstall the folder after editing the source. New conversations can use the plu
 
 ## Update and migrate
 
-**0.8.0 is a local development version.** Check the installed version when using npm or Git. For eligible npm installations, opening Project memory can query the host plugin manager for a compatible stable update. Successful results are cached per profile in this browser for up to 24 hours. Only the highest newer compatible stable version is offered. Skipping it or opening the native manager dismisses that version. Closing the panel keeps the reminder. Reconnecting allows another check. Git pins and local folders are excluded. The plugin never installs updates. Offline or unsupported hosts retain memory features.
+**To update an npm installation**, stop the DSH processes using the old plugin. Replace `web` below with your installed profile name. Update all profiles that write to the same library before restarting DSH, then check that the installed version is `0.8.0`.
+
+```bash
+dsh plugin --profile web add dsh-project-automemory@0.8.0
+```
+
+For eligible npm installations, opening Project memory can query the host plugin manager for a compatible stable update. Successful results are cached per profile in this browser for up to 24 hours. Only the highest newer compatible stable version is offered. Skipping it or opening the native manager dismisses that version. Closing the panel keeps the reminder. Reconnecting allows another check. Git pins and local folders are excluded. The plugin never installs updates. Offline or unsupported hosts retain memory features.
 
 ### From 0.7.0
 
