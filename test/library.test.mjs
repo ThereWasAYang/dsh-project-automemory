@@ -698,6 +698,7 @@ test('reject forged journal destinations and stale writes before publication', a
 	await assert.rejects(commit(root, [change('memory/MEMORY.md', null, 'target')], ac.signal), { name: 'AbortError' });
 	await absentFile(marker);
 	const changes = [{ path: 'memory/../../outside.md', beforeHash: hash(null), after: 'forged' }];
+	await mkdir(join(root, '.memory-state', 'transactions'), { recursive: true });
 	await writeFile(marker, JSON.stringify({ schema: 1, id: 'a'.repeat(36), changes, checksum: digest(changes) }));
 	await assert.rejects(library(loc, config), /recovery/u);
 	await absentFile(join(root, '..', 'outside.md'));

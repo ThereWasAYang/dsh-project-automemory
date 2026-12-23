@@ -14,10 +14,12 @@ Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a
 
 ## Install
 
-Use **Node.js 24+** and **DSH `^0.3.0-rc.2`**. In **Plugins → Add plugin**, select npm, enter the package name and install it in the active profile.
+> **0.8.0 has been withdrawn. The 0.8.1 fix is not on npm yet.** If your library has already migrated, keep your backups and avoid writing to it with 0.7.0. Use the Git branch below or [install a local folder](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#install-a-local-folder).
+
+Use **Node.js 24+** and **DSH `^0.3.0-rc.2`**. In **Plugins → Add plugin**, select Git and install the branch in your active profile. Restart DSH and confirm it shows `0.8.1`.
 
 ```text
-dsh-project-automemory
+https://github.com/ThereWasAYang/dsh-project-automemory.git#codex/v0.8.1
 ```
 
 > **Cost and privacy.** Optional model reviews are on by default. Extraction and review can send the current exchange, saved notes including their details, and applicable instructions loaded by DSH in multiple requests. A dedicated model may use a different provider. Disable **Automatic extraction and review** for local-only checks on explicit saves. Keep secrets out of memory.

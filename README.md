@@ -14,10 +14,12 @@
 
 ## 安装
 
-需要 **Node.js 24+** 和 **DSH `^0.3.0-rc.2`**。在 DSH 的 **插件 → 添加插件** 中选择 npm，输入包名并安装到当前配置。
+> **0.8.0 已撤回，0.8.1 修复分支尚未发布到 npm。** 已经迁移过记忆库的用户请保留备份，避免用 0.7.0 写入新版记忆。请使用下面的 Git 分支或[本地目录安装](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.zh.md#从本地目录安装)。
+
+需要 **Node.js 24+** 和 **DSH `^0.3.0-rc.2`**。在 DSH 的 **插件 → 添加插件** 中选择 Git，安装到当前配置，重启后确认版本为 `0.8.1`。
 
 ```text
-dsh-project-automemory
+https://github.com/ThereWasAYang/dsh-project-automemory.git#codex/v0.8.1
 ```
 
 > **费用和隐私**　默认启用辅助模型。提取和检查可能分批发送本轮问答、正式记忆的描述和详情、DSH 已加载的适用约定。选择独立模型后，接收方可能变化。关闭「自动提取与检查」可停止这些额外调用，主动保存只做本地检查。请勿保存密钥。

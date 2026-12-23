@@ -4,7 +4,20 @@
 
 ## When the model runs
 
-**During the conversation**, the main model can call `memory save` on its own. The tool registers a static system instruction for experience. The project index arrives separately as a context reminder. Saves start with local validation and may call a reviewer to compare existing facts or workspace rules.
+**During the conversation**, the main model can call `memory save` on its own. With automatic extraction enabled, the plugin encourages it to leave ordinary statements for review after the reply. It can still save explicit requests and verified lessons immediately. Saves start with local validation and may call a reviewer to compare existing facts or workspace rules.
+
+**How many extra API requests does a save make?** Semantic review counts as a separate request even when it uses the conversation model. Extraction statistics count these requests separately from the main conversation.
+
+| Situation | Extra model requests by the plugin |
+| --- | --- |
+| Empty library with no workspace rules, or a local duplicate or exclusion | None |
+| Existing notes or rules require a semantic comparison | Usually one per save. Two separate saves may each trigger a check |
+| The comparison exceeds a single request | One per batch. A concurrent change can trigger one more comparison pass |
+| Automatic extraction and review is disabled or the session is paused | None. The plugin uses local checks and can skip uncertain saves |
+
+**A failed check skips just that fact.** For example, a classmate relationship and a food preference are separate facts. The preference can still be saved if the relationship check fails. The assistant receives a short reason and a request to skip that fact. In the same turn, another attempt with the same target, normalized text and details does not repeat the failed check, even under a new key. Substantially reworded text can count as a new proposal.
+
+During an explicit save, the main model already supplied the fact. The reviewer only checks for duplicates, conflicts and exclusions. If it generates notes again, the plugin rejects that result and keeps existing notes intact. **Retry review** applies to the most recent retained failure. It does not replay the whole turn. You can bring the fact up again in a new turn. The assistant does not need to inspect permissions or edit files.
 
 **After a completed turn**, background extraction is on by default. A separate call uses the real user message and final response in the main conversation to propose up to three facts. It normally follows the session model. You can select a separate route. A one-shot headless host waits for submitted checks to finish or time out before exit.
 

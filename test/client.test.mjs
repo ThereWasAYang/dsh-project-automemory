@@ -1221,6 +1221,9 @@ test('collapsing the queue preserves its count and new revisions reopen it witho
 	assert.equal(descendants(render()).filter((n) => n.props?.row).length, 10);
 });
 
+// The registry fixtures below model a stable 0.8.0 installation even when
+// the working tree is a local build or has already advanced past 0.8.1.
+const installedStable = '0.8.0';
 async function versionPanel(t, options = {}) {
 	const calls = [];
 	const storage = options.storage ?? new Map();
@@ -1234,7 +1237,7 @@ async function versionPanel(t, options = {}) {
 						name: pkg.name,
 						update: 'registry',
 						availability: 'profile',
-						version: pkg.version,
+						version: installedStable,
 						enabled: true,
 						...options.bundle,
 					},
@@ -1250,7 +1253,7 @@ async function versionPanel(t, options = {}) {
 				ok: true,
 				value: {
 					status: 'listed',
-					installed: pkg.version,
+					installed: installedStable,
 					versions: options.versions ?? [
 						{ version: '1.2.0', bundle: true, incompatible: {} },
 						{ version: '1.1.1', bundle: true, deprecated: 'old' },
@@ -1307,6 +1310,7 @@ for (const [name, options, calls] of [
 	['offline', { online: false }, []],
 	['unreachable registry', { error: true }, ['bundles', 'versions']],
 	['pinned git source', { bundle: { update: 'git' } }, ['bundles']],
+	['local prerelease', { bundle: { version: '0.8.1-local.1' } }, ['bundles']],
 	['local folder', { bundle: { update: undefined } }, ['bundles']],
 	['read-only profile', { bundle: { readOnlyReason: 'disabled' } }, ['bundles']],
 	['shipped bundle', { bundle: { availability: 'installation' } }, ['bundles']],
@@ -1322,7 +1326,7 @@ test('stable upgrades use numeric ordering and are acknowledged only by the owne
 	const old = await versionPanel(t, { versions: versions(['0.7.9', '0.8.0', '0.08.1', '1.0.0-alpha.2']) });
 	assert.equal(old.show(), null);
 	const storage = new Map([
-		['dsh.projectMemory.versions.v1.profile-one.' + pkg.version, JSON.stringify({ at: Date.now(), version: '0.7.2' })],
+		['dsh.projectMemory.versions.v1.profile-one.' + installedStable, JSON.stringify({ at: Date.now(), version: '0.7.2' })],
 	]);
 	const first = await versionPanel(t, { storage, versions: versions(['0.9.9', '0.7.2', '0.10.2', '0.8.1']) });
 	assert.match(JSON.stringify(first.show()), /0\.10\.2/u);
@@ -1466,6 +1470,74 @@ test('startup, backup failures and old inbox counts never produce an attention b
 		JSON.stringify(descendants(render(badge)).find((n) => n.props?.role === 'status')),
 		/archive|migration|organizing/u
 	);
+});
+
+test('a failed owner retry displays the same review alert only once', async t => {
+	let posts = 0;
+	const ui = await mountedClient(t, async (url, options) => {
+		if (options.method === 'POST') {
+			assert.equal(JSON.parse(options.body).action, 'retry');
+			posts++;
+			return Response.json({ error: 'response' }, { status: 409 });
+		}
+		return panelResponse({ issues: ['response'], canRetry: true });
+	});
+	const panel = ui.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	await findButton(panel(), 'retryReview').props.onClick();
+	panel();
+	await settle();
+	const alerts = descendants(panel()).filter(n => n.type?.name === 'Notice' && n.props.code === 'response');
+	assert.equal(posts, 1);
+	assert.equal(alerts.length, 1);
+});
+
+test('a connection failure is not labelled as a model check failure', async t => {
+	const ui = await mountedClient(t, async () => Response.json({}, { status: 503 }));
+	const props = { sessionId: 'demo', useProjection: () => 'repo', t: (k) => k };
+	const badge = ui.slots.get('conversation.session.panel.section.actions').component(props);
+	const render = ui.mount();
+	render(badge);
+	await settle();
+	const status = descendants(render(badge)).find(n => n.props?.role === 'status');
+	assert.equal(status.props['aria-label'], 'failed');
+	assert.doesNotMatch(JSON.stringify(status), /checkFailed/u);
+});
+
+test('a failed review is not a pending decision and repeated status polls never retry it', async (t) => {
+	let issue, reads = 0, polls = 0;
+	const ui = await mountedClient(t, async (url, options) => {
+		assert.notEqual(options.method, 'POST');
+		if (url.includes('updates=1')) {
+			polls++;
+			return Response.json({ stamp: 'unchanged', issue, updates: [], pending: false, pendingReviewCount: 0 });
+		}
+		reads++;
+		return panelResponse({ issues: issue ? [issue] : [], canRetry: !!issue });
+	});
+	const props = { sessionId: 'demo', useProjection: () => 'repo', t: (k) => k };
+	const badge = ui.slots.get('conversation.session.panel.section.actions').component(props);
+	const section = ui.slots.get('conversation.session.panel.section').component({
+		...props, useSession: read => read({ running: true }),
+	});
+	const renderBadge = ui.mount(), panel = ui.mount();
+	renderBadge(badge);
+	panel(section);
+	await settle();
+	issue = 'response';
+	for (let i = 0; i < 4; i++) {
+		await ui.tick(4000);
+		panel(section);
+		await settle();
+	}
+	assert.ok(polls >= 5);
+	assert.equal(reads, 2);
+	const status = descendants(renderBadge(badge)).find(n => n.props?.role === 'status');
+	assert.equal(status.props['aria-label'], 'response');
+	assert.match(JSON.stringify(status), /checkFailed/u);
+	assert.doesNotMatch(JSON.stringify(status), /"review"/u);
+	assert.ok(findButton(panel(section), 'retryReview'));
 });
 
 test('length notices update an idle right panel without an alert, attention badge, retry or saved banner', async (t) => {

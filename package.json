@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Private project memory for DeepSeek Harness. Search all notes, review conflicting changes in the Session panel and control what the agent remembers.",
   "type": "module",
   "scripts": {

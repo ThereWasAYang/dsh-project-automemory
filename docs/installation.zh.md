@@ -2,11 +2,13 @@
 
 [返回首页](../README.md) · [English](installation.md) · [插件配置](configuration.zh.md)
 
-需要 Node.js 24 或更高版本和 DSH `^0.3.0-rc.2`。请在要使用的配置档案（profile）中安装。0.8.0 已在 DSH 0.3.0-rc.4 上验证。
+需要 Node.js 24 或更高版本和 DSH `^0.3.0-rc.2`。请在要使用的配置档案（profile）中安装。
+
+> **0.8.0 已撤回，0.8.1 尚未发布到 npm。** 请使用[修复分支](installation.zh.md#从-git-安装)或[本地目录](installation.zh.md#从本地目录安装)。如果已运行过 0.8.0，请保留迁移备份，不要用 0.7.0 直接写入已迁移的记忆库。
 
 ## 从 npm 安装
 
-在 **插件 → 添加插件** 输入 `dsh-project-automemory`，或将 `<profile>` 换成实际配置名，运行以下命令。
+等 npm 提供 0.8.1 或更新的修复版后，在 **插件 → 添加插件** 输入 `dsh-project-automemory` 并核对版本。命令行用户可将 `<profile>` 换成实际配置名，运行以下命令。
 
 ```bash
 dsh plugin --profile <profile> add dsh-project-automemory
@@ -16,13 +18,13 @@ dsh plugin --profile <profile> add dsh-project-automemory
 
 ## 从 Git 安装
 
-在添加插件时选择 Git，填写 `https://github.com/ThereWasAYang/dsh-project-automemory.git`。命令行安装方式如下。
+在添加插件时选择 Git，填写 `https://github.com/ThereWasAYang/dsh-project-automemory.git#codex/v0.8.1`。保留分支名，避免装到默认分支的旧代码。
 
 ```bash
-dsh plugin --profile <profile> add https://github.com/ThereWasAYang/dsh-project-automemory.git
+dsh plugin --profile <profile> add "https://github.com/ThereWasAYang/dsh-project-automemory.git#codex/v0.8.1"
 ```
 
-需要固定版本时，在 Git 地址后追加已发布的标签，例如 `#v0.8.0`。使用 `plugin_manager` 时也可以把完整 Git 地址作为 `target`。
+需要固定版本时，在 Git 地址后追加仍受支持的发布标签。请勿安装已撤回的 `#v0.8.0`。使用 `plugin_manager` 时也可以把完整 Git 地址作为 `target`。
 
 ## 从本地目录安装
 
@@ -36,11 +38,7 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ## 更新和迁移
 
-**升级 npm 安装的插件**　先退出使用旧版插件的 DSH 进程。将下面的 `web` 换成已安装插件的配置档案名。更新后重新启动 DSH，确认插件版本为 `0.8.0`。若多个配置档案共用同一份记忆，请一并更新，避免旧版继续写入。
-
-```bash
-dsh plugin --profile web add dsh-project-automemory@0.8.0
-```
+**升级插件**　先退出使用旧版插件的 DSH 进程。若多个配置档案共用同一份记忆，请一并更新，避免旧版继续写入。更新后重新启动 DSH，在插件管理中核对实际加载的版本。
 
 对于已安装的可更新 npm 包，打开项目记忆面板时可通过 DSH 的插件管理服务查询兼容正式版。每个配置档案在本浏览器缓存成功查询至多 24 小时。取高于当前版本的最高兼容正式版。选择忽略或前往插件管理后不再提示该版本。仅关闭面板会保留提醒。离线恢复后可重新查询。固定 Git 来源和本地开发目录不参与。插件不自动安装。离线或宿主未提供相应服务时仍可使用记忆。
 

@@ -5,8 +5,8 @@
  */
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
+import fs, { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -70,10 +70,14 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 		async prepareCall(route, signal, configure) {
 			signal.throwIfAborted();
 			const { provider, model, ...controls } = route;
+			let dispatched = false;
 			return {
 				context: this.modelInfo?.context,
 				config: { provider, model, ...configure(controls, this.modelInfo) },
 				async *stream(options) {
+					// Each DSH prepared call may dispatch only one stream.
+					assert.equal(dispatched, false);
+					dispatched = true;
 					requests.push(options);
 					const output = await respond(options);
 					if (Array.isArray(output)) return yield* output;
@@ -343,7 +347,8 @@ test('pre-step boundaries, replacement, compaction and project switches use the 
 	assert.equal(first.source.count, 1);
 	assert.match(first.text, /2026-12-25/u);
 	assert.doesNotMatch(first.text, /session_id|test-session|TEMP_MEMORY|AUTO_MEMORY|confirmed_at/u);
-	assert.equal(await h.turn(), undefined);
+	assert.equal(await h.turn({ modelSelection }), undefined);
+	h.respond(() => review([['conflict', 'n0', 'm0']]));
 	await changeDate(h, 29);
 	assert.equal(await h.turn(), undefined, 'the candidate must not trigger a replacement');
 	await h.group();
@@ -607,6 +612,47 @@ test('a blocked library yields the turn and a late preload cannot start an extra
 	assert.deepEqual(h.requests, []);
 	assert.match((await h.turn()).text, /2026-12-25/u);
 	assert.equal((await panelData(h)).total, 1);
+});
+
+test('a timed-out preload retains the review route without authorizing an unchecked save', async t => {
+	const h = await simulate(t, { extractProvider: 'second', extractModel: 'separate' });
+	await changeDate(h, 25);
+	instructions(h, '这里不登记家庭成员的喜好。');
+	const locked = Promise.withResolvers(), release = Promise.withResolvers();
+	const work = withDirectoryLock(dirname(await h.memoryDir()), () => {
+		locked.resolve();
+		return release.promise;
+	});
+	await locked.promise;
+	const timer = setTimeout(release.resolve, 5000);
+	try {
+		await h.turn({ text: preference.text, modelSelection });
+	} finally {
+		clearTimeout(timer);
+		release.resolve();
+		await work;
+	}
+	h.respond(() => review([['conflict', 'n0', 'w0']]));
+	assert.match(await h.execute({ command: 'save', ...preference }), /^Not saved/u);
+	assert.equal(h.requests.length, 1);
+	assert.equal(h.requests[0].provider, 'second');
+	assert.equal(h.requests[0].model, 'separate');
+	await h.complete('收到');
+	assert.equal(h.requests.length, 1);
+	assert.equal((await panelData(h)).total, 1);
+});
+
+test('live saves use a late model selection and never silently fall back to local checks', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	await h.turn();
+	assert.match(await h.execute({ command: 'save', ...preference }), /^Not saved\..*Skip this fact/u);
+	assert.equal((await panelData(h)).total, 1);
+	await h.turn();
+	h.reply([{ type: 'tool-call', name: 'memory' }]);
+	assert.match(await h.execute({ command: 'save', ...preference }), /^Saved/u);
+	assert.equal(h.requests.length, 1);
+	assert.equal(h.requests[0].provider, 'test-provider');
 });
 
 test('a checkout event keeps the browser group, but a real reassignment fences late saves and drafts', async t => {
@@ -951,7 +997,9 @@ test('workspace rules veto equivalent and conflicting claims without deleting sc
 	await h.turn({ modelSelection });
 	await h.complete('done');
 	assert.equal(h.requests.length, count);
-	await assert.rejects(changeDate(h, 29), /unchecked/u);
+	assert.match(await changeDate(h, 29), /^Not saved\..*Workspace rules.*Do not retry/u);
+	assert.equal((await (await h.panel({ manage: 1, updates: 1 })).json()).issue, 'sensitive-rules');
+	assert.equal(h.requests.length, count);
 	instructions(h, '团队偏好周四交付');
 	await h.turn({ modelSelection });
 	await h.complete('done');
@@ -1508,6 +1556,44 @@ test('bad requests, cross-site edits, forged IDs and storage failures never reve
 	}
 });
 
+test('unexpected filesystem errors never expose the host path to the main model', async t => {
+	const h = await simulate(t);
+	await symlink(h.cwd, join(h.dshHome, 'projects'), process.platform === 'win32' ? 'junction' : 'dir');
+	const save = await h.execute({ command: 'save', ...preference });
+	assert.match(save, /^Save unconfirmed\..*Do not retry/u);
+	assert.ok(!save.includes(h.dshHome));
+	await assert.rejects(h.execute({ command: 'view' }), error =>
+		/unavailable/u.test(error.message) && !error.message.includes(h.dshHome));
+});
+
+test('a verified full panel read clears an obsolete recovery issue only after replay', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	await h.turn({ modelSelection });
+	const journal = join(dirname(await h.memoryDir()), '.memory-state', 'transactions', 'committed.json');
+	const unlink = fs.unlink;
+	const blocked = t.mock.method(fs, 'unlink', async path => {
+		if (path === journal) throw Object.assign(new Error('test journal cleanup failure'), { code: 'EIO' });
+		return unlink(path);
+	});
+	syncBuiltinESMExports();
+	try {
+		const result = await h.execute({ command: 'save', ...preference });
+		assert.match(result, /^Save unconfirmed\./u);
+		const status = await (await h.panel({ manage: 1, updates: 1 })).json();
+		assert.equal(status.issue, 'recovery');
+		assert.ok((await stat(journal)).isFile());
+	} finally {
+		blocked.mock.restore();
+		syncBuiltinESMExports();
+	}
+	const page = await panelData(h);
+	assert.equal(page.total, 2);
+	assert.deepEqual(page.issues, []);
+	await absent(journal);
+	assert.equal((await (await h.panel({ manage: 1, updates: 1 })).json()).issue, undefined);
+});
+
 const autoHeader = '<!-- dsh-project-automemory:v1 -->\n';
 async function legacyLibrary(h) {
 	const dir = await h.memoryDir();
@@ -1629,6 +1715,7 @@ test('A10 upgrades automatically after verified backup. Shared detail, custom in
 	assert.equal((await panelData(h)).total, 3);
 	assert.equal(h.requests.length, 0, 'no archive body sent');
 	await post(h, 'edit', { id: after.items[0].id, ...formal('甲方', 'A 客户的本次交付仅限上线验证。') });
+	await post(h, 'pause', { paused: true });
 	await changeDate(h, 25);
 	await changeDate(h, 29);
 	const latest = await panelData(h);
@@ -1865,6 +1952,9 @@ test('a model call never holds the project lock. A benign new fact retries once 
 
 test('a second revision race stops an automatic proposal without touching newer records', async (t) => {
 	const h = await simulate(t);
+	const other = { ...h.session, id: 'other-writer', surface: { nodes: [] } };
+	await h.group(h.cwd, [h.session.id, other.id]);
+	const write = (note) => h.tool.execute({ command: 'save', ...note }, { agent: { session: other } });
 	const responses = [Promise.withResolvers(), Promise.withResolvers()];
 	const starts = responses.map(() => Promise.withResolvers());
 	let i = 0;
@@ -1875,10 +1965,10 @@ test('a second revision race stops an automatic proposal without touching newer 
 	await h.turn();
 	const task = h.complete('ok');
 	await starts[0].promise;
-	await changeDate(h, 25);
+	await write(date(25));
 	responses[0].resolve(reply([preference]));
 	await starts[1].promise;
-	await propose(h, '排期', 'B 客户的窗口尚未确认。');
+	await write(formal('排期', 'B 客户的窗口尚未确认。'));
 	responses[1].resolve(reply([preference]));
 	await task;
 	assert.equal(h.requests.length, 2);
@@ -1940,6 +2030,191 @@ test('pause cancels the active job and queued work, keeps manual checks local an
 	assert.equal((await panelData(h)).pendingReviewCount, 1);
 });
 
+test('a failed save stops only that fact, even across reads and renamed retries in the same turn', async (t) => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	instructions(h, '界面使用中文。');
+	const text = '小顾是我的中学同学，喜欢吃面。';
+	const reminder = await h.turn({ modelSelection, text });
+	assert.doesNotMatch(reminder.text, /Project memory directory|\.dsh\/projects|\$DSH_HOME/u);
+	assert.match(h.tool.guidance.text, /Never inspect files, run commands or request permissions/u);
+	assert.match(h.tool.description, /background review/u);
+	const friend = formal('同学关系', '小顾是用户的中学同学。', { type: 'Character' });
+	const food = formal('饮食偏好', '小顾喜欢吃面。', { type: 'Character' });
+	h.respond(() => '{"memories":[]}');
+	const save = (note) => h.execute({ command: 'save', ...note });
+	const result = await save(friend);
+	assert.match(result, /^Not saved\..*invalid result.*Skip this fact/iu);
+	assert.match(result, /do not retry/iu);
+	assert.doesNotMatch(result, /panel|refresh|Error:|小顾|unavailable for this turn/iu);
+	// Replay two first-step saves followed by searches and attempts under new keys.
+	h.respond(() => review());
+	assert.match(await save(food), /^Saved/u);
+	for (const note of [food, food, friend, friend, friend, { ...friend, key: '旧同学', text: '小顾是我的中学同学' }]) {
+		await h.execute({ command: 'view', path: 'MEMORY.md' });
+		await h.execute({ command: 'search', query: '小顾' });
+		if (note === food) assert.match(await save(note), /^Already/u);
+		else assert.equal(await save(note), result);
+	}
+	await h.complete('了解了。');
+	const page = await panelData(h);
+	assert.deepEqual(page.issues, ['response']);
+	assert.equal(page.canRetry, true);
+	assert.equal(page.pending, false);
+	assert.equal(page.extractionUsage.calls, 2);
+	assert.equal(h.requests.length, 2);
+	assert.match(h.requests[0].system, /return exactly \{"memories":\[\],"relations":\[\],"excluded":\[\]\}/u);
+	assert.equal(h.warnings.length, 1);
+	assert.match(await index(h), /小顾喜欢吃面/u);
+	assert.doesNotMatch(await index(h), /中学同学/u);
+	assert.equal(page.pendingReviewCount, 0);
+	await post(h, 'retry');
+	assert.deepEqual(input(h.requests[2]).proposed, [{ id: 'n0', ...friend }]);
+	assert.equal((await panelData(h)).canRetry, false);
+	assert.equal(h.requests.length, 3);
+	assert.equal((await panelData(h)).total, 3);
+});
+
+test('an echoed proposal is skipped with a private, specific diagnostic and costs one comparison', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	await h.turn({ modelSelection, text: preference.text });
+	h.respond(request => reply(input(request).proposed));
+	const first = await h.execute({ command: 'save', ...preference });
+	assert.match(first, /^Not saved\..*reviewer returned notes.*Skip this fact.*Do not retry/u);
+	assert.equal(await h.execute({ command: 'save', ...preference, key: '颜色' }), first);
+	assert.equal(h.requests.length, 1);
+	assert.deepEqual((await panelData(h)).issues, ['response']);
+	assert.match(h.warnings.join(' '), /response\/unexpected-memories/u);
+	assert.doesNotMatch([first, ...h.warnings].join(' '), /紫色|妻子|n0|MEMORY\.md|\.dsh|panel/iu);
+	assert.doesNotMatch(await index(h), /紫色/u);
+});
+
+test('an earlier background result cannot erase or replace a later live failure and its owner retry', async t => {
+	for (const priorOutput of [reply([]), 'malformed']) {
+		const h = await simulate(t);
+		await changeDate(h, 25);
+		const started = Promise.withResolvers(), release = Promise.withResolvers();
+		await h.turn({ modelSelection, text: '第一轮' });
+		h.respond(() => { started.resolve(); return release.promise; });
+		const previous = h.complete('收到');
+		await started.promise;
+		await h.turn({ modelSelection, text: preference.text });
+		h.respond(() => 'invalid');
+		assert.match(await h.execute({ command: 'save', ...preference }), /^Not saved/u);
+		release.resolve(priorOutput);
+		await previous;
+		const page = await panelData(h);
+		assert.deepEqual(page.issues, ['response']);
+		assert.equal(page.canRetry, true);
+		h.respond(() => review());
+		await post(h, 'retry');
+		assert.equal(input(h.requests.at(-1)).proposed[0].text, preference.text);
+		assert.deepEqual((await panelData(h)).issues, []);
+	}
+});
+
+test('only one owner retry can run per session and a failed retry can be requested again', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	await h.turn({ modelSelection });
+	h.respond(() => 'bad verdict');
+	await h.execute({ command: 'save', ...preference });
+	const started = Promise.withResolvers(), release = Promise.withResolvers();
+	h.respond(() => { started.resolve(); return release.promise; });
+	const active = post(h, 'retry', {}, 409);
+	await started.promise;
+	try {
+		assert.equal((await panelData(h)).canRetry, false);
+		assert.equal((await post(h, 'retry', {}, 409)).error, 'stale');
+		assert.equal(h.requests.length, 2);
+	} finally {
+		release.resolve('still invalid');
+	}
+	assert.equal((await active).error, 'response');
+	assert.equal((await panelData(h)).canRetry, true);
+	h.respond(() => review());
+	await post(h, 'retry');
+	assert.equal(h.requests.length, 3);
+	assert.equal((await panelData(h)).canRetry, false);
+	assert.match(await h.execute({ command: 'save', ...preference }), /^Already/u);
+	assert.equal(h.requests.length, 3, 'the old error is gone and local duplication needs no extra API call');
+});
+
+test('a failed fact does not suppress a different fact under the same key or a separate supplemental line', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	const first = formal('联系人', '现场核验由小陈负责。');
+	const other = formal('联系人', '外部沟通由小张负责。');
+	await h.turn({ modelSelection, text: [first.text, other.text, preference.text].join('\n') });
+	h.respond(() => 'bad review');
+	assert.match(await h.execute({ command: 'save', ...first }), /^Not saved\./u);
+	h.respond(() => review());
+	assert.match(await h.execute({ command: 'save', ...other }), /^Saved/u);
+	h.respond(() => reply([preference]));
+	await h.complete('好的。');
+	assert.equal(h.requests.length, 3);
+	assert.equal(input(h.requests[2]).user, preference.text);
+	assert.equal(input(h.requests[2]).answer, undefined);
+	const page = await panelData(h);
+	assert.equal(page.total, 3);
+	assert.equal(page.canRetry, true);
+	assert.deepEqual(page.issues, ['response']);
+	assert.doesNotMatch(await index(h), /小陈/u);
+});
+
+test('concurrent saves share a failed check only within the same live turn', async (t) => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	await h.turn({ modelSelection });
+	h.respond(() => 'unparseable');
+	const attempts = await Promise.all(Array.from({ length: 5 }, (_, i) => propose(h, '格式' + i, '验收需要两份纸质报告。')));
+	assert.ok(attempts.every((result) => /^Not saved\./u.test(result)));
+	assert.equal(h.requests.length, 1);
+	assert.equal((await panelData(h)).canRetry, true);
+	h.respond(() => review());
+	await h.turn({ modelSelection });
+	assert.match(await propose(h, '格式', '验收需要两份纸质报告。'), /^Saved/u);
+	assert.equal(h.requests.length, 2);
+});
+
+test('a provider failure stays local to one session, even without a background extraction task', async (t) => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	h.session.header.origin = 'subagent';
+	await h.turn({ modelSelection });
+	h.respond(() => { throw new Error('private diagnostic'); });
+	const first = await propose(h, '资料', '验收需要两份纸质报告。');
+	assert.match(first, /^Not saved\..*Do not retry/u);
+	assert.doesNotMatch(first, /private diagnostic/u);
+	assert.equal(await propose(h, '纸质资料', '验收需要两份纸质报告。'), first);
+	assert.equal(h.requests.length, 1);
+	assert.deepEqual((await panelData(h)).issues, ['model']);
+	h.newSession();
+	await h.turn({ modelSelection });
+	h.respond(() => review());
+	assert.match(await propose(h, '资料', '验收需要两份纸质报告。'), /^Saved/u);
+	assert.equal(h.requests.length, 2);
+});
+
+test('ordinary facts can be reviewed together after a reply without any in-turn saves', async (t) => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	const facts = [
+		formal('同学关系', '小顾是用户的中学同学。', { type: 'Character' }),
+		formal('饮食偏好', '小顾喜欢吃面。', { type: 'Character' }),
+	];
+	await h.turn({ modelSelection, text: '小顾是我的中学同学，喜欢吃面。' });
+	assert.equal(h.requests.length, 0);
+	h.respond(() => reply(facts));
+	await h.complete('原来你们是同学。');
+	assert.equal(h.requests.length, 1);
+	assert.equal(input(h.requests[0]).proposed, undefined);
+	const page = await panelData(h, { type: 'Character' });
+	assert.deepEqual(page.items.map(row => row.text).sort(), facts.map(row => row.text).sort());
+	assert.deepEqual(page.issues, []);
+});
+
 test('deadline cancels an adapter that ignores abort. Retrying an incomplete manual check never reuses stale output', async (t) => {
 	const h = await simulate(t, { autoExtractTimeoutMs: 140 });
 	h.llm.modelInfo = {};
@@ -1947,7 +2222,7 @@ test('deadline cancels an adapter that ignores abort. Retrying an incomplete man
 	await h.turn({ modelSelection });
 	const late = Promise.withResolvers();
 	h.respond(() => late.promise);
-	await assert.rejects(propose(h, '业务日期', '本次签收改在月底。'), /timeout/u);
+	assert.match(await propose(h, '业务日期', '本次签收改在月底。'), /^Not saved\..*Do not retry/u);
 	const incomplete = await panelData(h);
 	assert.ok(incomplete.issues.includes('timeout'));
 	assert.equal(incomplete.canRetry, true);
@@ -2073,7 +2348,8 @@ test('manual comparison with a tiny context fails explicitly and can be retried.
 	await changeDate(h, 25);
 	h.llm.modelInfo = { context: { contextWindow: 128 } };
 	await h.turn({ modelSelection });
-	await assert.rejects(propose(h, '其他要求', '客户需要中文界面。'), /context-limit/u);
+	assert.match(await propose(h, '其他要求', '客户需要中文界面。'), /^Not saved\..*Do not retry/u);
+	assert.deepEqual((await panelData(h)).issues, ['context-limit']);
 	assert.equal(h.requests.length, 0);
 	assert.equal((await panelData(h)).canRetry, true);
 	h.llm.modelInfo = { context: { contextWindow: 32000 } };
@@ -2172,9 +2448,11 @@ test('a malformed pending queue is signalled and never silently replaced by a ne
 	assert.equal(page.pendingReviewCount, 0);
 	assert.ok(page.issues.includes('queue-invalid'));
 	assert.deepEqual(page.reviews, []);
-	assert.doesNotMatch((await h.turn()).text, /12-29/u);
+	assert.doesNotMatch((await h.turn({ modelSelection })).text, /12-29/u);
 	await post(h, 'accept', { id: prior.reviews[0].id }, 409);
-	await assert.rejects(changeDate(h, 30), /record-invalid/u);
+	const calls = h.requests.length;
+	for (const day of [30, 30, 31]) assert.match(await changeDate(h, day), /^Not saved\..*library.*Do not retry/u);
+	assert.equal(h.requests.length, calls);
 	assert.match(await readFile(path, 'utf8'), /target_mistake/u);
 	await writeFile(path, valid);
 	assert.equal((await panelData(h)).reviews[0].id, prior.reviews[0].id);
@@ -2583,7 +2861,8 @@ test('a long user message is never sent or retained by an independent manual rev
 	await changeDate(h, 25);
 	await h.turn({ text: '超长标记' + limitText(4097), modelSelection });
 	h.respond(() => 'malformed');
-	await assert.rejects(h.execute({ command: 'save', ...preference }), /response/u);
+	assert.match(await h.execute({ command: 'save', ...preference }), /^Not saved\..*Do not retry/u);
+	assert.deepEqual((await panelData(h)).issues, ['response']);
 	await h.complete('本轮完整回答');
 	assert.equal(h.requests.length, 1);
 	h.respond(() => review());
@@ -2658,6 +2937,34 @@ test('an extended user message containing many English negations still respects 
 	await h.complete('ok');
 	assert.equal(h.requests.length, 0);
 	assert.equal((await inputStatus(h)).extractionNotice, undefined);
+});
+
+test('workspace changes between comparison batches stop before preparing a second call', async t => {
+	const h = await simulate(t);
+	for (let i = 0; i < 3; i++) {
+		await propose(h, '资料' + i, '编号' + i + '的客户单独签收。', { detail: '条件' + i + '。'.repeat(850) });
+	}
+	h.llm.modelInfo = { context: { contextWindow: 5000 } };
+	const prepare = h.llm.prepareCall.bind(h.llm);
+	let preparations = 0;
+	h.llm.prepareCall = (...args) => {
+		preparations++;
+		return prepare(...args);
+	};
+	const group = await h.group();
+	const original = await h.memoryDir();
+	await h.turn({ modelSelection, text: preference.text });
+	h.respond(async request => {
+		assert.equal(input(request).saved.length, 0);
+		await h.select('unrelated');
+		group.path = await realpath(h.cwd);
+		return reply([preference]);
+	});
+	await h.complete('收到。');
+	assert.equal(preparations, 1);
+	assert.equal(h.requests.length, 1);
+	assert.doesNotMatch(await readFile(join(original, 'MEMORY.md'), 'utf8'), /紫色/u);
+	assert.equal((await panelData(h)).total, 0);
 });
 
 test('user-only extraction compares all formal details and rules across batches and a concurrent change', async (t) => {

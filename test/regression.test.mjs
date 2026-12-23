@@ -11,6 +11,7 @@ import { library } from '../lib/library.js';
 import { MAX_UNDO_BYTES, createActivity } from '../lib/activity.js';
 import { AUTO_FILE, HEADER, bullet } from '../fixtures/v07/auto-memory.js';
 import { publishText, withDirectoryLock } from '../lib/filesystem.js';
+import { change, commit, INTENT } from '../lib/transactions.js';
 import { writeChanges } from '../fixtures/v07/memory-write.js';
 import { encodeProjectSlug, matchesMemoryFile, resolveProjectLocation, sha1Hex } from '../lib/paths.js';
 import { searchMemory } from '../fixtures/v07/search.js';
@@ -344,7 +345,7 @@ test('only transient Windows replacement failures are retried and attempts are b
 	const file = join(dir, 'notes.md');
 	await writeFile(file, 'original');
 	const originalRename = fs.rename;
-	const transient = ['EPERM', 'EACCES', 'EBUSY'];
+	const transient = ['EPERM', 'EACCES', 'EBUSY', 'EPERM', 'EPERM', 'EPERM', 'EPERM'];
 	let attempts = 0;
 	let permanent;
 	await withFilesystemMocks(context, {
@@ -355,10 +356,12 @@ test('only transient Windows replacement failures are retried and attempts are b
 			return originalRename(...args);
 		},
 	}, async () => {
-		const replace = () => publishText(file, 'updated');
+		let checks = 0;
+		const replace = () => publishText(file, 'updated', { verify: () => checks++ });
 		if (process.platform === 'win32') {
 			await replace();
-			assert.equal(attempts, 4);
+			assert.equal(attempts, transient.length + 1);
+			assert.equal(checks, attempts);
 			assert.equal(await readFile(file, 'utf8'), 'updated');
 		} else {
 			await assert.rejects(replace(), { code: 'EPERM' });
@@ -368,10 +371,74 @@ test('only transient Windows replacement failures are retried and attempts are b
 			attempts = 0;
 			permanent = code;
 			await assert.rejects(replace(), { code });
-			assert.equal(attempts, process.platform === 'win32' && code === 'EBUSY' ? 5 : 1);
+			assert.equal(attempts, process.platform === 'win32' && code === 'EBUSY' ? 17 : 1);
 		}
 	});
 	assert.deepEqual(await readdir(dir), ['notes.md']);
+});
+
+test('Windows journal cleanup and transaction verification tolerate long sharing violations', { skip: process.platform !== 'win32' }, async t => {
+	const root = await temp(t);
+	const file = join(root, 'memory', 'MEMORY.md'), journal = join(root, INTENT);
+	await mkdir(join(root, 'memory'));
+	await writeFile(file, 'original');
+	const { unlink, open } = fs;
+	let reads = 0, deletes = 0, cleanups = 0;
+	const busy = () => { throw Object.assign(new Error('occupied'), { code: 'EPERM' }); };
+	await withFilesystemMocks(t, {
+		async open(target, ...args) {
+			if (target === file && ++reads <= 6) busy();
+			return open(target, ...args);
+		},
+		async unlink(target) {
+			if (target === file && ++deletes <= 6) busy();
+			if (target === journal && ++cleanups <= 6) busy();
+			return unlink(target);
+		},
+	}, () => commit(root, [change('memory/MEMORY.md', 'original', null)]));
+	assert.equal(deletes, 7);
+	assert.equal(cleanups, 7);
+	assert.ok(reads >= deletes + 6);
+	await assert.rejects(stat(file), { code: 'ENOENT' });
+	await assert.rejects(stat(journal), { code: 'ENOENT' });
+});
+
+test('Windows replay stops before unlinking a file changed during a sharing violation', { skip: process.platform !== 'win32' }, async t => {
+	const root = await temp(t);
+	const file = join(root, 'memory', 'MEMORY.md');
+	await mkdir(join(root, 'memory'));
+	await writeFile(file, 'old');
+	const { unlink } = fs;
+	let attempts = 0;
+	await withFilesystemMocks(t, {
+		async unlink(target) {
+			if (target !== file) return unlink(target);
+			attempts++;
+			if (attempts === 5) await writeFile(file, 'external');
+			throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+		},
+	}, () => assert.rejects(commit(root, [change('memory/MEMORY.md', 'old', null)]), /recovery/u));
+	assert.equal(attempts, 5);
+	assert.equal(await readFile(file, 'utf8'), 'external');
+	assert.ok((await stat(join(root, INTENT))).isFile());
+});
+
+test('Windows abort stops a blocked journal publication before the next rename', { skip: process.platform !== 'win32' }, async t => {
+	const root = await temp(t);
+	const controller = new AbortController();
+	const { rename } = fs;
+	let attempts = 0;
+	await withFilesystemMocks(t, {
+		async rename(source, target) {
+			if (target !== join(root, INTENT)) return rename(source, target);
+			attempts++;
+			controller.abort();
+			throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+		},
+	}, () => assert.rejects(commit(root, [change('memory/MEMORY.md', null, 'new')], controller.signal), { name: 'AbortError' }));
+	assert.equal(attempts, 1);
+	await assert.rejects(stat(join(root, INTENT)), { code: 'ENOENT' });
+	await assert.rejects(stat(join(root, 'memory/MEMORY.md')), { code: 'ENOENT' });
 });
 
 test('only stale empty locks are recovered and a live marker never ages out', async context => {

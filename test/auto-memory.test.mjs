@@ -333,6 +333,20 @@ test('local-only comparisons recognize people, changed dates, and independent sc
 	assert.equal(assess(b, history, { workspace: [] }, undefined, true).status, 'unchecked');
 });
 
+test('an incomplete manual classification never means there are no conflicts', async () => {
+	for (const body of [
+		{ memories: [] },
+		{ memories: [], relations: null },
+		{ memories: [], relations: [], excluded: null },
+		{ memories: [b], relations: [], excluded: [] },
+	]) {
+		await assert.rejects(
+			reviewFacts({ ...task, manual: true, note: b }, history, { config: {} }, async () => JSON.stringify(body)),
+			/response/u
+		);
+	}
+});
+
 test('a multi-batch review fails closed when the last batch is incomplete', async () => {
 	const items = Array.from({ length: 150 }, (_, i) => ({
 		...a,

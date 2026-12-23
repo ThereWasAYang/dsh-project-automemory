@@ -221,6 +221,7 @@ function activate(ctx, settings, paused, usage) {
       // such a turn when the entering step is empty).
       if (step !== 1 || messages.length === 0) return decision;
       const { session } = agent;
+      extraction.selectRoute(session, turn, modelSelection);
       const loaded = await preload(ctx, config, session, modelSelection, signal).catch(() => {
         if (!signal.aborted) ctx.logger.warn('project-memory: unable to read project memory');
       });

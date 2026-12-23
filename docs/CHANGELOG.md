@@ -2,7 +2,16 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
+## 0.8.1 — Unreleased
+
+- Clarified the review prompt so explicit saves no longer ask the reviewer to generate notes. If validation fails, the assistant gets a short reason and skips that fact. Renaming it in the same turn does not trigger the same failed check. Independent facts can still be saved, and invalid results never authorize a write.
+- The panel distinguishes a failed check from a pending decision. A later success in the same turn or a delayed background job no longer clears the retry for that failure. Two panels cannot start the same retry concurrently.
+- Ordinary statements can wait for background extraction. The reminder omits the storage directory and the tool hides raw filesystem errors. See [when the model runs](extraction.md#when-the-model-runs).
+- A preload timeout no longer drops the review model. Each comparison batch gets a fresh DSH call. Known library damage stops unnecessary checks. Windows file operations tolerate temporary locks with bounded waits and content verification.
+
 ## 0.8.0 — 2026-12-23
+
+> **Withdrawn.** This version can trigger repeated save attempts. Avoid writing to a migrated library with 0.7.0.
 
 **Each DSH workspace now has its own memory library.** Explicit saves and background extraction share one index. You decide whether to update an existing fact when a new one conflicts with it. Backups and migration run locally.
 
