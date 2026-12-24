@@ -29,18 +29,18 @@ const dirLink = (source, path) => symlink(source, path, process.platform === 'wi
 test('undo history belongs to the originating session and respects per-project and total cache limits', () => {
 	const notices = new WeakMap();
 	const activity = createActivity(notices, new Set());
-	const projects = Array.from({ length: 40 }, (_, i) => ({ projectRoot: 'repo' + i, session: { id: 'session' + i } }));
+	const projects = Array.from({ length: 40 }, (_, i) => ({ ownerKey: 'repo' + i, session: { id: 'session' + i } }));
 	function write(task, bytes) {
 		activity.begin(task.session, task);
 		activity.record(task, { changes: ['added'], keys: ['build'], journal: { id: 'edit', bytes } });
 	}
-	const available = ({ session, projectRoot }) => Boolean(activity.latest(session, projectRoot));
+	const available = ({ session, ownerKey }) => Boolean(activity.latest(session, ownerKey));
 	for (const task of projects) write(task, 100);
 	assert.deepEqual(projects.filter(available), projects.slice(-32));
 	for (const task of projects.slice(0, 5)) write(task, MAX_UNDO_BYTES);
 	assert.deepEqual(projects.filter(available), projects.slice(1, 5));
 	const last = projects[4];
-	const other = { session: { id: 'other' }, projectRoot: last.projectRoot };
+	const other = { session: { id: 'other' }, ownerKey: last.ownerKey };
 	activity.begin(other.session, other);
 	assert.equal(available(other), false);
 	write(other, MAX_UNDO_BYTES + 1);
@@ -48,7 +48,7 @@ test('undo history belongs to the originating session and respects per-project a
 	assert.equal(available(other), false);
 	assert.equal(notices.get(other.session).updates.length, 1, 'updates are independent of the cache cap');
 	write(last, 10);
-	activity.begin(last.session, { projectRoot: 'different' });
+	activity.begin(last.session, { ownerKey: 'different' });
 	activity.begin(last.session, last);
 	assert.equal(available(last), false, 'changing projects starts a new scope');
 });

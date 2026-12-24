@@ -11,13 +11,15 @@ npm test
 npm run check:pack
 ```
 
-`check:pack` checks the npm file list against modules reachable from both entry points, the search worker, locales and public guides. The compatibility fixtures in `fixtures/v07/` stay outside the package.
+`check:pack` checks the npm file list against modules reachable from both entry points, the search worker, locales and public guides. The compatibility fixtures in `fixtures/v07/` and `fixtures/v08/` stay outside the package.
 
 CI checks tests and package contents on Windows and Ubuntu. Filesystem tests use temporary directories, symlinks and concurrent writes. In an isolated copy with the matching DSH peer modules available, set `DSH_TEST_REAL_PEERS=1` and run `node --test test/plugin.test.mjs` to verify the real interfaces.
 
-`lib/workspace.js` resolves workspace identity. Web looks up the session in `workspaceRegistry.list()` by `sessionIds` and uses its group's `path`. Command-line hosts without a workspace list use their explicit local session path. Test a parent and two child workspaces in one repository. Cover different execution and group paths, multiple sessions, inactive panels, switches during initial extraction and independent rollbacks. Preloading waits at most 1.5 seconds. A late result must never start extraction or replace a subsequent snapshot.
+`lib/workspace.js` verifies unique membership through `sessionIds` in `workspaceRegistry.list()` and, where available, `resolveBySession`. Web uses the workspace’s full `id`. DSH 0.3 exposes the main directory in `path`. DSH 0.4 selects it through `defaultEnvironmentId` and `environments`. CLI hosts without a registry use a verified local session path. Preloading waits at most 1.5 seconds. A late result must never start extraction or replace a subsequent snapshot.
 
-Use a separate temporary `DSH_HOME` and synthetic projects for migration, rollback and crash recovery. Check the 256/257 boundary, 3,000 Chinese entries, ten shared review slots, stale controls, narrow layouts, collapsed panels, pause, offline behavior, upgrades, statistics, configuration and undo. Measure model recognition separately from deterministic host tests.
+`lib/identity.js` validates identity files and portable directory names. `lib/workspace-store.js` locates an ID’s library and binds a unique legacy match in place. Acquire the `projects` lock before the individual project lock and recheck ownership before atomic publication. Polls and in-lock checks never allocate. Run `node --test test/workspace.test.mjs test/workspace-store.test.mjs test/plugin.test.mjs` for isolation with identical titles and folders, main-directory changes, legacy ownership, mid-turn session moves, ZIP rollback and concurrent allocation.
+
+Use a separate temporary `DSH_HOME` and synthetic projects. Check file sizes at 65,536 and 65,537 bytes, the 256/257 preload boundary, large-library comparisons, independent undo, default acceptance, cross-session isolation, old proposals and crash recovery. Verify paging, settings, read-only profiles and non-blocking notices on narrow and wide screens. Measure real model recognition separately from deterministic host tests.
 
 Verify quiet completion, bounded retries, retirement of old multi-choice cards and both ZIPs after interrupted rollback. Run `node --test test/upgrade.test.mjs` for isolated ZIP recovery, concurrency, disk failure and process interruption tests. The interoperability test uses `ditto` on macOS, PowerShell `Expand-Archive` on Windows and Python 3 `zipfile` on Linux. The plugin uses only Node built-ins to write and verify ZIPs.
 
@@ -25,7 +27,7 @@ For the optional storage boundary test, use a temporary volume with at least 3 G
 
 ### Evaluate recognition separately
 
-Run `node scripts/evaluate-memory.mjs tmp/semantic` to generate 30 Chinese examples, a 3,000-entry index and a separate answer key. The script runs offline. Submit only `cases.txt` and `long.txt` as independent tool-free requests. Save each result as JSON containing a `response` string in `cases.json` and `long.json`. Use `node scripts/evaluate-memory.mjs tmp/semantic --score` to check the inputs and score decisions and conflicts. Synthetic batch results do not predict accuracy for a particular project.
+Run `node scripts/evaluate-memory.mjs tmp/semantic` to generate 33 Chinese examples, 3,000 synthetic records in memory and a separate answer key. The script runs offline. Submit only `cases.txt` and `long.txt` as independent tool-free requests. Save each result as JSON containing a `response` string in `cases.json` and `long.json`. Use `node scripts/evaluate-memory.mjs tmp/semantic --score` to check the inputs and score decisions and conflicts. Synthetic batch results do not predict accuracy for a particular project.
 
 ## Documentation and publishing
 

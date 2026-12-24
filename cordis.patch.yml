@@ -9,7 +9,6 @@
       config:
         # Compatibility switch. 0 disables loading, any positive value preloads up to 256 entries.
         maxBytes: 16384
-        maxSourceBytes: 262144
         # Legacy index filename for migration. The unified index is always MEMORY.md.
         indexFile: MEMORY.md
         # Background extraction and semantic checks before saving.
@@ -24,7 +23,7 @@
         maxExtractUserBytes: 4096
         maxExtractAnswerBytes: 4096
         autoExtractTimeoutMs: 20000
-        # Accepted for v0.7 profiles only. No separate automatic store in v0.8.
-        maxAutoMemoryBytes: 65536
-        # Default for the Session panel. Readers can override it locally.
+        # The configuration page and Session panel share one page size.
         recentMemoryCount: 5
+        # Maximum number of recent notes or search results to browse.
+        recentMemoryLimit: 10

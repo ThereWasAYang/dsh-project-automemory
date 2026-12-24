@@ -248,7 +248,7 @@ test('the first status request after completion can recover, backing off through
 test('the folder POST is cancelled on unmount and a late response cannot update the new project', async () => {
 	const effects = [];
 	const folderStates = [];
-	const values = [5, { offset: 0 }, {}, {
+	const values = [{ offset: 0, type: '', q: '' }, {}, {
 		items: [], defaultCount: 5, total: 0, offset: 0, types: {}, reviews:[], issues: [], context: { total:0,files: [],truncated:[] },
 	}, 0];
 	const response = Promise.withResolvers();
@@ -286,7 +286,7 @@ test('the folder POST is cancelled on unmount and a late response cannot update 
 const base = {
 	autoExtract: true, extractProvider: '', extractModel: '', autoExtractTimeoutMs: 20000,
 	maxExtractUserBytes: 4096, maxExtractAnswerBytes: 4096,
-	maxBytes: 16384, maxSourceBytes: 262144, maxAutoMemoryBytes: 65536, recentMemoryCount: 5,
+	maxBytes: 16384, recentMemoryLimit: 10, recentMemoryCount: 5,
 	indexFile: 'MEMORY.md',
 };
 
@@ -317,7 +317,9 @@ test('localized settings support a preload switch, staged edits and a direct res
 		return nodes(render()).find(node => node.props?.['aria-label'] === t(key)).props;
 	}
 	const change = (key, value) => control(key).onChange({ target: { value } });
-	for (const name of Object.keys(base).filter(key => !['extractProvider', 'extractModel','maxBytes','maxAutoMemoryBytes'].includes(key))) assert.ok(control(name));
+	assert.equal(nodes(render()).find(node => node.children.includes(t('reset'))).props.disabled, true,
+		'an old positive maxBytes value is already the default preload behavior');
+	for (const name of Object.keys(base).filter(key => !['extractProvider', 'extractModel','maxBytes'].includes(key))) assert.ok(control(name));
 	assert.ok(!nodes(render()).some(node => node.type === 'select'));
 	assert.equal(control('autoExtract')['aria-describedby'], 'test-autoExtract');
 	for (const key of ['maxExtractUserBytes', 'maxExtractAnswerBytes']) {
@@ -331,7 +333,8 @@ test('localized settings support a preload switch, staged edits and a direct res
 	assert.match(dictionaries.en.limitHelp, /4 KiB.*token usage and latency/u);
 	assert.equal(dictionaries.zh.projectRootMarkers, undefined);
 	assert.ok(!nodes(render()).some(node => node.type === 'textarea'));
-	assert.match(t('workspaceHelp'), /DSH.*工作区路径对应一个记忆库/u);
+	assert.match(t('workspaceHelp'), /每个 DSH 工作区.*独立的记忆库.*调整目录后.*原来的记忆库/u);
+	assert.match(dictionaries.en.workspaceHelp, /Each DSH workspace.*changing its directories keeps the same library/u);
 	assert.equal(render().props.state.dirty, false);
 	const hasText = value => nodes(render()).some(node => node.children.includes(value));
 	assert.ok(hasText('普通模型最多等待 20 秒，推理模型最多等待 40 秒。'));
@@ -343,13 +346,18 @@ test('localized settings support a preload switch, staged edits and a direct res
 	assert.ok(hasText('普通模型最多等待 2147483.647 秒，推理模型最多等待 2147483.647 秒。'));
 	change('autoExtractTimeoutMs', '20000');
 	control('autoLoad').onClick();
-	change('maxSourceBytes', '0');
+	change('maxExtractUserBytes', '0');
 	assert.ok(hasText(t('positiveBytes')));
 	assert.ok(nodes(render()).some(node => node.props?.code === 'loading-will-stop'));
-	change('maxSourceBytes', '9007199254740992');
+	change('maxExtractUserBytes', '9007199254740992');
 	assert.ok(hasText(t('bytesTooLarge')));
 	control('autoLoad').onClick();
-	change('maxSourceBytes','262144');
+	change('maxExtractUserBytes','4096');
+	assert.equal(t('recentMemoryCount'), '每页显示记忆数');
+	assert.equal(control('recentMemoryLimit').value, 10);
+	assert.ok(hasText(t('fileLimit')));
+	assert.equal(dictionaries.zh.maxSourceBytes, undefined);
+	assert.equal(dictionaries.zh.maxAutoMemoryBytes, undefined);
 	assert.ok(!nodes(render()).some(node => node.props?.['aria-label'] === 'maxAutoMemoryBytes'));
 	change('indexFile', 'MEMORY.md ');
 	assert.equal(render().props.state.invalid, false);
@@ -359,8 +367,8 @@ test('localized settings support a preload switch, staged edits and a direct res
 	await settle();
 	change('extractProvider', 'example');
 	change('extractModel', 'demo');
-	for (const [key, value] of [['maxSourceBytes', '-1'], ['autoExtractTimeoutMs', '2147483648'],
-		['recentMemoryCount', '0'], ['maxSourceBytes', '1.2'], ['indexFile', '../other.md'], ['indexFile', 'AUX.md'],
+	for (const [key, value] of [['recentMemoryLimit', '-1'], ['recentMemoryLimit', '0'], ['recentMemoryLimit', '9007199254740992'], ['autoExtractTimeoutMs', '2147483648'],
+		['recentMemoryCount', '0'], ['recentMemoryLimit', '1.2'], ['indexFile', '../other.md'], ['indexFile', 'AUX.md'],
 		['indexFile', ' AUTO_MEMORY.md'], ['indexFile', ' .md'], ['indexFile', ' CON.md']]) {
 		change(key, value);
 		assert.ok(render().props.state.invalid);
@@ -379,12 +387,15 @@ test('localized settings support a preload switch, staged edits and a direct res
 	assert.deepEqual(Object.fromEntries(calls[0].ops.map(op => [op.path[0], op.value])), {
 		extractProvider: 'example', extractModel: 'demo',
 	});
+	state.value = { ...state.value, recentMemoryLimit: 8 };
+	state.user.recentMemoryLimit = 8;
+	state.revision++;
 	const resetButton = nodes(render()).find(node => node.children.includes(t('reset')));
 	assert.equal(resetButton.props['aria-describedby'], 'test-reset');
 	assert.ok(hasText(t('resetHelp')));
 	await resetButton.props.onClick();
 	assert.equal(hasText(t('restored')), false, 'the Host has not delivered its updated snapshot yet');
-	assert.deepEqual(calls[1].ops, [{ op: 'unset', path: ['maxBytes'] }]);
+	assert.deepEqual(calls[1].ops, [{ op: 'unset', path: ['recentMemoryLimit'] }]);
 	state.value = base;
 	state.user = {};
 	state.revision++;
@@ -636,7 +647,7 @@ test('one click restores all shipped defaults even with a custom parent, a broke
 	const inherited = {
 		autoExtract: false, extractProvider: 'removed', extractModel: 'missing',
 		maxExtractUserBytes: 8192, maxExtractAnswerBytes: 128, autoExtractTimeoutMs: 1,
-		maxBytes: 0, maxSourceBytes: 16, maxAutoMemoryBytes: 8, recentMemoryCount: 9,
+		maxBytes: 0, recentMemoryLimit: 21, recentMemoryCount: 9,
 		indexFile: 'OLD.md',
 	};
 	const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
@@ -645,7 +656,7 @@ test('one click restores all shipped defaults even with a custom parent, a broke
 		const expected = ' ' + (value === '' ? "''" : String(value));
 		assert.ok(lines.has('        ' + name + ':' + expected), name);
 	}
-	const legacy = { extractToolTrace: true, projectRootMarkers: ['.custom'] };
+	const legacy = { extractToolTrace: true, projectRootMarkers: ['.custom'], maxSourceBytes: 262144, maxAutoMemoryBytes: 8 };
 	const ui = await settingsClient(context, { recentMemoryCount: 3, ...legacy }, inherited);
 	ui.source = new Error('offline');
 	ui.subscriptions.get('connection/reset')();
@@ -782,11 +793,11 @@ test('only a new route or re-enabling extraction needs a catalog check to save u
 		await settle();
 		assert.ok(ui.warning('catalog-failed'));
 		ui.button('autoExtract');
-		ui.choose('maxSourceBytes', '8192');
+		ui.choose('recentMemoryLimit', '28');
 		assert.equal(ui.render().props.state.invalid, false);
 		await ui.save();
 		assert.equal(ui.reads, 2);
-		assert.deepEqual(ui.state.user, { ...initial, autoExtract: false, maxSourceBytes: 8192 });
+		assert.deepEqual(ui.state.user, { ...initial, autoExtract: false, recentMemoryLimit: 28 });
 		ui.button('autoExtract');
 		await ui.save();
 		assert.equal(ui.mutations.length, 1);
@@ -794,7 +805,7 @@ test('only a new route or re-enabling extraction needs a catalog check to save u
 	}
 	const fresh = await settingsClient(context);
 	fresh.button('separateModel');
-	fresh.choose('maxSourceBytes', '8192');
+	fresh.choose('recentMemoryLimit', '28');
 	await fresh.save();
 	assert.equal(fresh.mutations.length, 0, 'cannot enable a new empty pair alongside unrelated edits');
 });
@@ -1741,4 +1752,199 @@ test('a legacy rollback with only the current generation ZIP always has a path t
 	assert.match(JSON.stringify(render()), /current.zip/u);
 	await findButton(render(), 'open-backup').props.onClick();
 	assert.deepEqual(posts, [{ action: 'open-backup' }]);
+});
+
+test('the card reads the host page size, ignores a legacy browser preference and persists just the changed field', async t => {
+	const requests = [];
+	let count = 7, readOnly = false, reject = true, legacyReads = 0;
+	const client = await mountedClient(t, async (url, options) => {
+		assert.equal(new URL(url, 'http://localhost/').searchParams.has('count'), false);
+		if (options.method === 'POST') {
+			const op = JSON.parse(options.body);
+			requests.push(op);
+			if (reject) return Response.json({ error: 'pageSaveFailed' }, { status: 409 });
+			count = op.count;
+			return Response.json({ count });
+		}
+		return Response.json({
+			items: [], defaultCount: count, recentLimit: 10, canSetPageSize: !readOnly, offset: 0,
+			total: 0, allCount: 0, types: {}, reviews: [], issues: [], context: { total: 35, files: [], omitted: [], truncated: [] },
+		});
+	}, {}, undefined, { storage: { getItem(name) { if (name.includes('recentCount')) legacyReads++; return '1'; } } });
+	const render = client.mount('conversation.session.panel.section');
+	render();
+	await settle();
+	const picker = () => descendants(render()).find(n => n.props?.['aria-label'] === 'choose');
+	assert.equal(picker().props.value, 7);
+	assert.equal(picker().children[0].length, 20);
+	assert.equal(legacyReads, 0);
+	assert.ok(descendants(render()).some(n => n.props?.label === 'search'), 'an empty search leaves its input accessible');
+	await picker().props.onChange({ target: { value: '1' } });
+	await settle();
+	assert.equal(picker().props.value, 7);
+	assert.ok(descendants(render()).some(n => n.props?.code === 'pageSaveFailed'));
+	reject = false;
+	await picker().props.onChange({ target: { value: '1' } });
+	await settle();
+	picker();
+	await settle();
+	assert.equal(picker().props.value, 1);
+	assert.deepEqual(requests, Array(2).fill({ action: 'page-size', previous: 7, count: 1 }));
+	readOnly = true;
+	count = 13;
+	await client.emit('focus');
+	assert.equal(picker().props.value, 13);
+	assert.equal(picker().props.disabled, true);
+});
+
+test('the dock renders independent persistent corrections on remount without dismiss, focus theft or timeout', async t => {
+	const a = { id: 'first', key: '张三口味', previous: '张三喜欢吃鱼。', current: '张三喜欢吃羊。' };
+	const b = { id: 'second', key: '时间', previous: '周五', current: '周四' };
+	let rows = [a, b];
+	const actions = [];
+	const client = await mountedClient(t, async (url, options) => {
+		if (options.method === 'POST') {
+			const op = JSON.parse(options.body);
+			actions.push(op);
+			rows = rows.filter(row => row.id !== op.id);
+			return Response.json({ changed: true });
+		}
+		return Response.json({ now: 120000, scope: 1, updates: [{ at: 1, changes: ['replaced'] }], replacements: rows });
+	});
+	const dock = client.mount('conversation.input.dock');
+	assert.equal(dock(), null);
+	await settle();
+	const cards = view => descendants(view).filter(node => typeof node.type === 'function' && node.props?.item?.id);
+	assert.equal(dock().props['aria-live'], 'polite');
+	assert.equal(cards(dock()).length, 2);
+	for (let i = 0; i < 4; i++) await client.tick(4000);
+	const reloaded = client.mount('conversation.input.dock');
+	reloaded();
+	await settle();
+	const [first, second] = cards(reloaded());
+	const render = client.mount();
+	const view = render(first);
+	assert.deepEqual(descendants(view).filter(n => n.type === 'button').map(n => n.children.at(-1)), ['undo', 'approveReplacement']);
+	assert.ok(!descendants(view).some(n => n.props?.autoFocus || n.props?.role === 'dialog'));
+	assert.ok(JSON.stringify(view).includes(a.previous));
+	assert.ok(JSON.stringify(view).includes(a.current));
+	assert.deepEqual(client.delays, [4000]);
+	await findButton(view, 'undo').props.onClick();
+	await settle();
+	assert.equal(cards(reloaded()).length, 1);
+	await findButton(client.mount()(second), 'approveReplacement').props.onClick();
+	await settle();
+	assert.deepEqual(actions, [{ action: 'undo-replacement', id: a.id }, { action: 'approve-replacement', id: b.id }]);
+	assert.equal(reloaded(), null);
+});
+
+test('a detail-only correction shows the summary once and compares private details only on demand', async t => {
+	const summary = '张三喜欢吃虾。';
+	const item = { id: 'only', key: '张三口味', previous: summary, current: summary, detailChanged: true };
+	const requests = [];
+	const client = await mountedClient(t, async (url, options) => {
+		if (options.method !== 'POST') return Response.json({ updates: [], replacements: [item] });
+		requests.push(JSON.parse(options.body));
+		return Response.json({ previous: '只在周末', current: '只在海边' });
+	});
+	const dock = client.mount('conversation.input.dock');
+	dock();
+	await settle();
+	const card = descendants(dock()).find(node => node.props?.item?.id === item.id);
+	const render = client.mount();
+	const view = render(card);
+	assert.equal(JSON.stringify(view).split(summary).length, 2);
+	assert.ok(JSON.stringify(view).includes('updatedDetails'));
+	assert.deepEqual(requests, []);
+	await descendants(view).find(n => n.type === 'details').props.onToggle({ currentTarget: { open: true } });
+	assert.deepEqual(requests, [{ action: 'replacement-detail', id: item.id }]);
+	const expanded = JSON.stringify(render(card));
+	assert.match(expanded, /只在周末.+只在海边/u);
+});
+
+test('an altered undo backup is explained without referring to a migration ZIP and can still be accepted', async t => {
+	const item = { id: 'a', key: '张三口味', previous: '喜欢吃鱼。', current: '喜欢吃羊。' };
+	let accepted = false;
+	const client = await mountedClient(t, async (url, options) => {
+		if (options.method !== 'POST') return Response.json({ updates: [], replacements: accepted ? [] : [item] });
+		if (JSON.parse(options.body).action === 'undo-replacement')
+			return Response.json({ error: 'backup-invalid' }, { status: 409 });
+		accepted = true;
+		return Response.json({ changed: false });
+	});
+	const dock = client.mount('conversation.input.dock');
+	dock();
+	await settle();
+	const render = client.mount();
+	const card = () => render(descendants(dock()).find(n => n.props?.item?.id === item.id));
+	await findButton(card(), 'undo').props.onClick();
+	await settle();
+	assert.ok(descendants(card()).some(n => n.props?.code === 'replacementInvalid'));
+	for (const lang of ['zh', 'en']) assert.doesNotMatch(client.dictionaries[lang].replacementInvalid, /ZIP/u);
+	await findButton(card(), 'approveReplacement').props.onClick();
+	await settle();
+	assert.equal(dock(), null);
+});
+
+test('a new workspace at the same cwd drops old notes, search and open-folder state before its fetch completes', async t => {
+	let libraryId = 'one';
+	const next = Promise.withResolvers();
+	const urls = [];
+	const ui = await mountedClient(t, async (url, options) => {
+		if (options.method === 'POST') return Response.json({ directory: 'private-folder' });
+		if (url.includes('updates=1')) return Response.json({ libraryId, stamp: 'empty', updates: [] });
+		urls.push(url);
+		if (libraryId === 'two') await next.promise;
+		return panelResponse({ libraryId, total: 1, items: [{ id: libraryId }],
+			context: { total: 1, files: [], omitted: [], truncated: [] } });
+	});
+	const badge = ui.mount('conversation.session.panel.section.actions');
+	const panel = ui.mount('conversation.session.panel.section');
+	badge();
+	panel();
+	await settle();
+	const current = () => descendants(panel()).find(n => n.props?.item)?.props.item.id;
+	assert.equal(current(), 'one');
+	descendants(panel()).find(n => n.props?.label === 'search').props.change('private');
+	panel();
+	await settle();
+	assert.match(urls.at(-1), /q=private/u);
+	await findButton(panel(), 'open').props.onClick();
+	assert.match(JSON.stringify(panel()), /private-folder/u);
+	libraryId = 'two';
+	await ui.tick(4000);
+	assert.equal(panel(), null);
+	next.resolve();
+	await settle();
+	assert.equal(current(), 'two');
+	assert.doesNotMatch(JSON.stringify(panel()), /private-folder/u);
+	assert.doesNotMatch(urls.at(-1), /private/u);
+});
+
+test('an unresolved library never leaves old notes visible, and a late registry can resume its status poll', async t => {
+	let reads = 0, polls = 0;
+	const ui = await mountedClient(t, async url => {
+		if (url.includes('updates=1')) {
+			if (++polls === 1) return Response.json({ error: 'no-session' }, { status: 404 });
+			return Response.json({ libraryId: 'new', updates: [], stamp: 'r1' });
+		}
+		if (++reads === 2) return Response.json({ error: 'migration-owner' }, { status: 409 });
+		return panelResponse({ pending: reads === 1, libraryId: 'new', items: [{ id: 'protected' }] });
+	});
+	const panel = ui.mount('conversation.session.panel.section');
+	panel();
+	await settle();
+	assert.match(JSON.stringify(panel()), /protected/u);
+	await ui.tick(1000);
+	assert.equal(panel(), null);
+	await ui.tick(750);
+	assert.match(JSON.stringify(panel()), /protected/u);
+	const badge = ui.mount('conversation.session.panel.section.actions');
+	badge();
+	await settle();
+	await ui.tick(4000);
+	assert.equal(polls, 2);
+	assert.equal(panel(), null);
+	await settle();
+	assert.match(JSON.stringify(panel()), /protected/u);
 });

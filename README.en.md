@@ -4,11 +4,11 @@
 
 Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a memory for each workspace. New conversations load your notes from private Markdown files under the DSH home directory. Your repository stays untouched.
 
-- **One library per DSH workspace.** Sessions share memory by the workspace path shown in DSH. Opening a parent and a subfolder separately gives each its own library, even in the same repository.
+- **One library per DSH workspace.** All folders and sessions in a workspace share its notes. Renaming it, adding or removing folders or switching the main directory keeps them available. Two workspaces with identical names and directories have separate libraries.
 - **Save and find facts.** In-conversation saves and background extraction use the same store. Up to 256 index entries load automatically. The assistant can search all saved memories and open individual notes on demand.
 - **Learn from difficult tasks.** When the same problem takes three or more attempts in one task, the main model is prompted to save the problem and its verified solution together under Experience. This category also holds your corrections and confirmed approaches.
-- **Decide what changes.** For a clear change to a single fact, choose to update or keep it in the Session panel. A count remains in the session header when the panel is closed. The existing fact stays in effect until you decide.
-- **Manage the library.** Filter by people, experience, project or reference, inspect source sessions and dates, pause extraction and undo the latest update. Upgrades verify a per-project ZIP and migrate old notes locally without requiring any input.
+- **Correct a fact and keep chatting.** Clear corrections take effect after backup. Choose **Undo** to restore the original or **Accept** to delete the temporary copy. The next turn or closing the host accepts the update. Deletion requests still need approval.
+- **Manage the library.** The card lists the latest 10 notes by default. You can still search all saved notes, set a different total and change the shared page size. Each file, including `MEMORY.md`, is limited to 64 KiB.
 
 > **Upgrading from 0.7.0?** You can go straight to 0.8.1. The plugin backs up and migrates existing notes locally. If subfolders in one repository used to share notes, open the original parent workspace to find them. [Upgrade and recovery](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate)
 
@@ -16,7 +16,9 @@ Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a
 
 > **If you use 0.8.0, update to [0.8.1](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.md#081--2026-12-24).** We withdrew 0.8.0 because a failed memory check could trigger repeated model calls. Keep your migration backups and avoid writing to a migrated library with 0.7.0.
 
-Use **Node.js 24+** and **DSH `^0.3.0-rc.2`**. In **Plugins → Add plugin**, choose npm, enter the package name below and install it in your active profile.
+The **0.9.0 development build** supports Node.js 24+ and DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`. Keep the same `DSH_HOME` to reuse existing libraries in place when their owner is clear. For multi-directory support, [install this local folder](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#install-a-local-folder).
+
+For published versions, open **Plugins → Add plugin**, choose npm, enter the package name below and install it in your active profile.
 
 ```text
 dsh-project-automemory
@@ -32,7 +34,7 @@ Send two messages in a test project.
 >
 > The customer has rescheduled. Please move that same acceptance date to December 29, 2026.
 
-In **Session panel → Project memory**, compare the two dates. Choose **Update memory** to use the 29th in a new session or **Keep current** to retain the 25th. You can continue without deciding. Each project keeps the latest ten unresolved proposals.
+When the plugin recognizes this as the same delivery, **Session panel → Project memory** shows December 29 straight away. The notice beside the input compares both dates. Choose **Undo** to restore December 25 or **Accept** to keep December 29. You can also continue chatting.
 
 ## Find a guide
 

@@ -307,18 +307,18 @@ test('one conflict spanning several formal IDs is left unresolved without creati
 	assert.deepEqual(assess({ ...result[0].note, target_id: history[0].id }, history, task, result[0].verdict), choice);
 });
 
-test('true duplicates cannot refresh recency or use a detail change to bypass review', async () => {
+test('true duplicates do not refresh recency and a changed detail alone cannot authorize replacement', async () => {
 	const [same] = await evaluate([b], [['duplicate', 'n0', 'm1']]);
 	assert.equal(assess(b, history, task, same.verdict).status, 'duplicate');
 	const changed = { ...b, detail: '第一批交付日期不变' };
-	assert.equal(assess(changed, history, task, same.verdict).status, 'pending');
-	assert.equal(assess({ ...a, detail: 'only for one team' }, history, task).status, 'pending');
+	assert.equal(assess(changed, history, task, same.verdict).status, 'ambiguous');
+	assert.equal(assess({ ...a, detail: 'only for one team' }, history, task).status, 'ambiguous');
 });
 
 test('local-only comparisons recognize people, changed dates, and independent scopes', () => {
 	for (const [old, next, expected] of [
 		['用户的妻子喜欢紫色', '我的媳妇儿喜欢紫色。', 'duplicate'],
-		['用户的妻子喜欢紫色', '我的妻子不喜欢紫色', 'pending'],
+		['用户的妻子喜欢紫色', '我的妻子不喜欢紫色', 'ambiguous'],
 		['用户的妻子喜欢紫色', '我的妻子也喜欢蓝色', 'saved'],
 		['用户的妻子喜欢紫色', '用户喜欢紫色', 'saved'],
 	]) {
@@ -443,10 +443,10 @@ test('scope checks keep a strong match separate from unrelated same-title entrie
 		{ id: 'one', ...a },
 		{ id: 'two', ...fact(a.key, '交付范围仅包含报告') },
 	];
-	const result = assess({ ...a, text: '交付日期 2026-12-30' }, old, { workspace: [] }, {});
+	const result = assess({ ...a, text: '交付日期 2026-12-30' }, old, { workspace: [] }, { conflicts: new Set(['one']) });
 	assert.equal(result.target.id, 'one');
 	const common = [{ id: 'all', ...fact('排期', '前端和后端接口同步发版') }];
-	assert.equal(assess(fact('排期', '后端接口独立发版'), common, { workspace: [] }).status, 'pending');
+	assert.equal(assess(fact('排期', '后端接口独立发版'), common, { workspace: [] }).status, 'ambiguous');
 });
 
 test('small reasoning windows budget in tokens while retaining a separate UTF-8 ceiling', async () => {
@@ -529,7 +529,7 @@ test('English word boundaries and numbered conditions survive local deduplicatio
 	assert.equal(
 		assess(fact('验收', 'A 客户验收日期为 12 月 29 日'), [fact('签收', 'A客户验收日期为12月25日')], { workspace: [] })
 			.status,
-		'pending'
+		'ambiguous'
 	);
 });
 
@@ -548,7 +548,7 @@ test('offline decisions distinguish customer labels and the first batch without 
 		const before = { id: 'one', ...fact('验收', '客户甲：首批验收日 3月25日') };
 		assert.equal(
 			assess(fact('验收', '客户甲：' + same + '验收日 4月10日'), [before], { workspace: [] }).status,
-			'pending'
+			'ambiguous'
 		);
 	}
 });

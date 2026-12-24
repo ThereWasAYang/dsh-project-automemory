@@ -11,7 +11,8 @@
 | Situation | Extra model requests by the plugin |
 | --- | --- |
 | Empty library with no workspace rules, or a local duplicate or exclusion | None |
-| Existing notes or rules require a semantic comparison | Usually one per save. Two separate saves may each trigger a check |
+| An explicit ID identifies the only saved note and there are no workspace rules | None |
+| Other notes or rules require a semantic comparison | Usually one per save. Two separate saves may each trigger a check |
 | The comparison exceeds a single request | One per batch. A concurrent change can trigger one more comparison pass |
 | Automatic extraction and review is disabled or the session is paused | None. The plugin uses local checks and can skip uncertain saves |
 
@@ -39,7 +40,7 @@ This behavior depends on the main model's available context and instruction foll
 
 ## Priority
 
-Applicable workspace instructions take precedence. Saved facts remain in effect over unresolved proposals. Both entry points have equal standing. Repeating a fact leaves timestamps unchanged. Independent facts may be added straight away. Changes in the same scope and deletion requests require owner approval. Different customers, modules or people may have different rules.
+Workspace instructions take precedence. Both in-turn saves and background extraction should use one short sentence per fact and omit unnecessary details. Repeats leave timestamps unchanged. A new independent fact can be saved immediately. A clear correction with one verified target takes effect after backup. The owner can undo it before the next turn. Deletion requests still require approval. Different customers, modules or people can have different rules.
 
 | Category | What belongs here | Example |
 | --- | --- | --- |
@@ -72,6 +73,6 @@ Automatic loading covers up to 256 formal index entries. The old `maxBytes: 1638
 
 ## Capacity and recovery
 
-Each project keeps up to ten unresolved proposals across sessions and categories. One clear suggestion for one target can prompt a choice. Repeats keep their rank. A clear later correction can replace an earlier proposal. Incompatible simultaneous suggestions, conflicting updates and deletions, or unclear revisions are withdrawn together. Older work cannot revive them. Ties between different targets use session, sequence, target and normalized content. Evicted and processed proposals stay closed. Saved notes have no count-based eviction. AutoDream is outside this version.
+Only explicit targets or a unique, verified semantic conflict can authorize replacement. Titles alone cannot. The host keeps the current version when targets are ambiguous, proposals compete, a protected link is involved or a decision is already pending. Old results cannot overwrite a newer correction. Deletion requests and legacy proposals share ten pending slots. The recent list limit does not evict saved notes. Each file, including the shared index, has a fixed 64 KiB limit.
 
 Model requests run outside the project lock. The host rechecks the project, files, proposals and applicable rules before publication. If a process stops after commit, the next access finishes the changes. Recovery stops on an unexpected third version. Keep a copy of the project store before investigating. **Rebuild index** uses saved files, backs up the prior index and preserves handwritten blocks. Invalid or oversized files remain on disk. Fix them and rebuild again. Saved notes remain readable if the temporary index is damaged. Inspect conflicting IDs or complex Markdown before editing. If workspace rules cannot be restored in a saved conversation, approve edits in an active session.

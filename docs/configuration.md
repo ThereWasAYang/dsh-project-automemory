@@ -2,9 +2,15 @@
 
 [Back to the overview](../README.en.md) · [中文](configuration.zh.md) · [Automatic extraction](extraction.md) · [Session panel](memory.md#session-panel)
 
-Open **Plugins → Installed → dsh-project-automemory → Project memory → Configuration**. Set loading, models, input limits, per-note size, paging and the legacy index filename here. The retired automatic capacity setting is accepted in YAML only.
+Open **Plugins → Installed → dsh-project-automemory → Project memory → Configuration**. Set automatic loading, extraction, input limits, recent notes, paging and the legacy index filename here.
 
-**Workspace and migration** explains how each library follows the workspace path shown in DSH. The plugin ignores legacy project root markers. Existing profiles need no manual cleanup.
+## Recent notes and file sizes
+
+**Recent memory limit** defaults to 10. **Memories per page** defaults to 5. For example, setting the page size to 1 gives you at most ten pages with the default limit. Changing the page size in the Session panel saves the same setting for the active profile. Old per-browser overrides are ignored. Other open panels refresh automatically.
+
+Each memory file, including `MEMORY.md`, each topic, each temporary file and each handwritten note, has a fixed **64 KiB (65,536 UTF-8 bytes)** limit including headers and newlines. A write that would exceed the limit leaves the original intact. Back up oversized files before shortening them. Old file-size settings in YAML have no effect.
+
+**Workspace and migration** explains how all directories in one DSH workspace share a library. Switching the main directory preserves the same notes. The plugin ignores legacy project root markers. Existing profiles need no manual cleanup.
 
 ## Model selection
 
@@ -26,7 +32,7 @@ If the user input exceeds its limit, extraction skips the turn. If only the fina
 
 ## Save and reset
 
-- **Save changes** writes a valid draft to the current configuration layer. Effective runtime changes cancel in-flight reviews. Session pauses and usage totals survive.
+- **Save changes** writes a valid draft to the current configuration layer. Changing the recent limit or page size preserves pending reviews and undo notices. Other runtime changes, such as switching the extraction model, cancel in-flight checks. Session pauses and usage totals survive.
 - **Discard changes** drops the draft. If another window has saved changes, discard the outdated draft and check the latest values.
 - **Restore defaults** at the top of the page applies the plugin’s built-in settings immediately. You can use it even with invalid edits or a missing extraction model. A successful reset discards the draft. No additional save is needed. Saved memories, pending decisions, backups and other plugins are unaffected.
 
@@ -47,9 +53,8 @@ You can also edit `cordis.patch.yml` in the active profile. These are the defaul
     maxExtractAnswerBytes: 4096
     autoExtractTimeoutMs: 20000
     maxBytes: 16384
-    maxSourceBytes: 262144
-    maxAutoMemoryBytes: 65536
     recentMemoryCount: 5
+    recentMemoryLimit: 10
     indexFile: MEMORY.md
 ```
 
@@ -61,9 +66,8 @@ You can also edit `cordis.patch.yml` in the active profile. These are the defaul
 | `maxExtractAnswerBytes` | Final reply in UTF-8 bytes, minimum 1. Omit the whole reply if exceeded |
 | `autoExtractTimeoutMs` | 1–2,147,483,647 milliseconds. Reasoning models get twice the value up to the same limit |
 | `maxBytes` | Preload switch. Zero disables loading and automatic extraction. Any positive value preloads up to 256 entries |
-| `maxSourceBytes` | Per-record byte limit, minimum 1. Oversized files trigger a warning. Incomplete checks suspend automatic writes. Raise the limit or review and rebuild the index. Index reads use chunks |
-| `maxAutoMemoryBytes` | Legacy configuration only, minimum 1. The unified library has no automatic file or capacity-based eviction |
-| `recentMemoryCount` | Default page size from 1 to 20. Each client can override it |
+| `recentMemoryCount` | Notes per page, from 1 to 20. Shared by the configuration page and the Session panel |
+| `recentMemoryLimit` | Maximum recent notes or matches in the card. Positive safe integer, default 10 |
 | `indexFile` | Name of the old top-level Markdown index for migration. The new index always uses `MEMORY.md`. Changing this field does not move files |
 
-Byte values and timeouts must be safe integers. Existing YAML remains valid. The preload switch uses a positive value to enable loading. Every project shares a fixed ten-item review queue.
+Byte values and timeouts must be safe integers. Existing YAML remains valid. Deletion requests and pending updates from earlier versions share a separate ten-item queue per project.

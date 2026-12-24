@@ -14,9 +14,10 @@ import { decodeRecord, encodeRecord, equivalent, link, parseLinks, record, TYPES
 import { reviewFacts } from '../lib/review.js';
 import { estimatedTokens } from '../lib/render.js';
 import { change, commit, digest, hash, withProject } from '../lib/transactions.js';
+import { legacyDraft } from '../fixtures/v08/draft.js';
 import { upgradeProject } from '../lib/upgrade.js';
 import { visibleSearch, visibleView } from '../lib/visible.js';
-const config = { maxSourceBytes: 8192, maxBytes: 16384, indexFile: 'MEMORY.md', homeDisplay: '~/.dsh' };
+const config = { maxBytes: 16384, indexFile: 'MEMORY.md', homeDisplay: '~/.dsh' };
 const event = (n, session = 'sample', time = Date.UTC(2026, 11, 20) + n * 1000) =>
 	sourceOf(session, n, [], 'test', time, 'source-' + session + '-' + n);
 const note = (n, type = 'project') => ({
@@ -65,7 +66,7 @@ const propose = (loc, notes, source, verdict) =>
 const resolveCard = (loc, action, id, alternative) =>
 	mutate(loc, (root, book) => decide(root, book, [], { id, action, alternative }));
 
-test('a pre-release feedback note stays in place on read and rebuild, then moves on an approved edit', async (t) => {
+test('a pre-release feedback note stays in place on read and rebuild, then moves on a targeted replacement', async (t) => {
 	const loc = await setup(t);
 	const root = loc.projectDir;
 	await mkdir(file(root, 'feedback'));
@@ -90,13 +91,7 @@ test('a pre-release feedback note stays in place on read and rebuild, then moves
 	assert.equal((await library(loc, config)).items[0].type, 'experience');
 	await absentFile(file(root, canonical));
 	const corrected = { type: 'experience', key: prior.key, text: '设备需要先授时再握手。', target_id: prior.id };
-	assert.deepEqual((await propose(loc, [corrected], event(2))).statuses, ['pending']);
-	const page = await library(loc, config);
-	assert.match(page.pending[0].path, /^experience\//u);
-	assert.equal(page.pending[0].target_path, prior.path);
-	const [row] = decisionRows(root, page, []);
-	assert.equal(row.state, 'ready');
-	await resolveCard(loc, 'accept', row.id);
+	assert.deepEqual((await propose(loc, [corrected], event(2))).statuses, ['replaced']);
 	const next = await library(loc, config);
 	assert.equal(next.items[0].id, prior.id);
 	assert.equal(next.items[0].path, canonical);
@@ -112,7 +107,7 @@ test('a pre-release feedback draft retains its original rule check and cannot au
 	const rules = ['评审前先确认影响范围。'];
 	const source = sourceOf('test', 1, rules, 'test');
 	const update = { key: prior.key, type: 'experience', text: '评审时先列最高风险。', target_id: prior.id };
-	await propose(loc, [update], source, { conflicts: new Set([prior.id]) });
+	await legacyDraft(loc, update, source);
 	const page = await library(loc, config);
 	const [draft] = page.pending;
 	const temp = join(root, 'TEMP_MEMORY');
@@ -243,15 +238,22 @@ test('A3 real 3,000-file corpus, batched comparison, semantic match at 300 and c
 				}
 			: { ...note(n), text: '第 ' + n + ' 批订单完成了验收准备，等待业务方排期。' }
 	);
+	// A 3,000-link legacy index no longer fits. Exercise the model and cursor
+	// budgets on the complete projection and the on-disk path on a valid subset.
+	const index = join(loc.memoryDir, 'MEMORY.md');
+	const large = await readFile(index, 'utf8');
+	await assert.rejects(library(loc, { ...config, maxSourceBytes: 900000 }), /index-limit/u);
+	assert.equal(await readFile(index, 'utf8'), large);
+	await writeFile(index, rows.slice(0, 500).map(link).join('\n') + '\n');
 	const book = await library(loc, config);
-	assert.equal(book.items.length, 3000);
-	assert.ok(Buffer.byteLength(book.index) > config.maxSourceBytes);
+	assert.equal(book.items.length, 500);
+	assert.ok(Buffer.byteLength(book.index) <= 65536);
 	const proposed = { key: '签收', type: 'project', text: '甲方首批交付的签收日期调整到 12 月 29 日。' };
 	const task = { manual: true, note: proposed, workspace: [] };
 	const call = { config: { maxTokens: 2048 }, context: { contextWindow: 32768 } };
 	const checked = new Set();
 	let total = 0;
-	const decisions = await reviewFacts(task, book.items, call, async ({ text }) => {
+	const decisions = await reviewFacts(task, [...book.items, ...rows.slice(500)], call, async ({ text }) => {
 		total++;
 		assert.ok(estimatedTokens(text) < 32768 - 2048 - 128);
 		assert.ok(Buffer.byteLength(text) <= 384 * 1024);
@@ -265,11 +267,7 @@ test('A3 real 3,000-file corpus, batched comparison, semantic match at 300 and c
 	assert.ok(total > 2);
 	assert.equal(checked.size, 3000);
 	assert.deepEqual([...decisions[0].verdict.conflicts], ['item-300']);
-	await mutate(loc, (root, current) => applyProposals(root, current, decisions, event(1)));
-	const after = await library(loc, config);
-	assert.equal(after.pending.length, 1);
-	assert.equal(after.pending[0].target_id, 'item-300');
-	assert.equal(after.index, book.index);
+	const after = book;
 	const query = { query: '订单', path: 'MEMORY.md' };
 	const result = await visibleSearch(after, query);
 	const cursor = /continue with cursor ([^\]]+)/u.exec(result)[1];
@@ -277,15 +275,22 @@ test('A3 real 3,000-file corpus, batched comparison, semantic match at 300 and c
 	assert.match(await visibleSearch(after, { ...query, cursor }), /第 101 批/u);
 	await assert.rejects(visibleSearch(after, { ...query, query: '变更', cursor }), /stale/u);
 	assert.match(await visibleSearch(after, { query: '^仅适用.*第二批', regex: true }), /project\/item-300\.md/u);
-	const first = visibleView(after, 'MEMORY.md');
+	const projection = { ...after, items: [...after.items, ...rows.slice(500)] };
+	const first = visibleView(projection, 'MEMORY.md');
 	const next = /continue with cursor ([^\]]+)/u.exec(first)[1];
-	assert.doesNotMatch(visibleView(after, 'MEMORY.md', next), /第 1 批订单/u);
-	const row = rows.at(-1);
+	assert.doesNotMatch(visibleView(projection, 'MEMORY.md', next), /第 1 批订单/u);
+	const row = rows[499];
 	row.detail = '尾部更新';
 	await writeFile(join(loc.memoryDir, row.path), encodeRecord(row));
 	const modified = await library(loc, config);
 	assert.throws(() => visibleView(modified, 'MEMORY.md', next), /stale/u);
 	await assert.rejects(visibleSearch(modified, { ...query, cursor }), /stale/u);
+	const resultOfEdit = await mutate(loc, (root, current) => applyProposals(root, current, decisions, event(1)));
+	assert.deepEqual(resultOfEdit.statuses, ['replaced']);
+	const updated = await library(loc, config);
+	assert.equal(updated.items[0].id, 'item-300');
+	assert.equal(updated.items[0].text, proposed.text);
+	assert.equal(updated.pending.length, 0);
 	t.diagnostic('3,000 records checked across ' + total + ' batches. Index ' + Buffer.byteLength(after.index) + ' bytes.');
 });
 
@@ -345,53 +350,46 @@ const replacement = (row, day) => ({
 });
 const sortedIds = (book) => book.pending.map((i) => i.target_id);
 
-for (const correction of [false, true])
-	test('A7 ten slots shared by four categories, duplicate vs correction (' + correction + ')', async (t) => {
-		const loc = await setup(t);
-		const rows = await fixture(loc, 12, (n) => note(n, TYPES[n % 4]));
-		const before = (await library(loc, config)).index;
-		for (let i = 0; i < 10; i++) await propose(loc, [replacement(rows[i], 29)], event(i + 1, 's' + i));
-		const old = await library(loc, config);
-		const newest = replacement(rows[0], correction ? 30 : 29);
-		if (!correction) newest.text = newest.text.replace('2026-12-29', '12月29日');
-		await propose(loc, [newest], event(11, 's10'));
-		const refreshed = await library(loc, config);
-		assert.equal(refreshed.pending.length, 10);
-		if (!correction) {
-			assert.equal(refreshed.state.pending_revision, old.state.pending_revision);
-			assert.deepEqual(sortedIds(old), sortedIds(refreshed));
-		} else {
-			assert.equal(refreshed.pending[0].target_id, rows[0].id);
-			assert.match(refreshed.pending[0].text, /30/u);
-		}
-		await propose(loc, [replacement(rows[10], 29)], event(12, 's11'));
-		const page = await library(loc, config);
-		const evicted = correction ? rows[1] : rows[0];
-		assert.equal(page.pending.length, 10);
-		assert.equal(new Set(sortedIds(page)).size, 10);
-		assert.equal(sortedIds(page).includes(evicted.id), false);
-		assert.equal(page.state.closed[evicted.id].reason, 'evicted');
-		assert.equal(page.index, before);
-		assert.equal(page.tempIndex.trim().split('\n').length, 10);
-		const pendingRoot = join(loc.projectDir, 'TEMP_MEMORY');
-		const files = (await Promise.all(TYPES.map((type) => readdir(join(pendingRoot, type))))).flat();
-		assert.equal(files.length, 10);
-		await propose(loc, [replacement(rows[11], 27)], event(-1, 'late'));
-		const current = await library(loc, config);
-		assert.deepEqual(sortedIds(current), sortedIds(page));
-		const first = decisionRows(loc.projectDir, current, [])[0];
-		const staleFile = current.pending[0];
-		await resolveCard(loc, 'reject', first.id);
-		await propose(loc, [replacement(rows[11], 27)], event(-1, 'late'));
-		await propose(loc, [replacement(rows[10], 29)], event(12, 's11'));
-		assert.equal((await library(loc, config)).pending.length, 9);
-		await writeFile(join(pendingRoot, staleFile.path), staleFile.raw);
-		await rm(join(pendingRoot, 'TEMP_MEMORY.md'));
-		const recovered = await library(loc, config);
-		assert.equal(recovered.pending.length, 9);
-		assert.ok(!recovered.tempIndex.includes(staleFile.path));
-		assert.ok(!sortedIds(recovered).includes(evicted.id));
-	});
+const removal = row => ({ ...row, target_id: row.id, op: 'delete', text: 'Delete this memory' });
+
+test('A7 ten deletion slots across four categories deduplicate, evict and ignore stale files', async t => {
+	const loc = await setup(t);
+	const rows = await fixture(loc, 12, n => note(n, TYPES[n % 4]));
+	const before = (await library(loc, config)).index;
+	for (let i = 0; i < 10; i++) await propose(loc, [removal(rows[i])], event(i + 1));
+	const old = await library(loc, config);
+	assert.deepEqual((await propose(loc, [removal(rows[0])], event(11))).statuses, ['duplicate']);
+	assert.deepEqual((await propose(loc, [replacement(rows[0], 30)], event(11))).statuses, ['ambiguous']);
+	const refreshed = await library(loc, config);
+	assert.equal(refreshed.state.pending_revision, old.state.pending_revision);
+	assert.deepEqual(sortedIds(old), sortedIds(refreshed));
+	await propose(loc, [removal(rows[10])], event(12));
+	const page = await library(loc, config);
+	assert.equal(page.pending.length, 10);
+	assert.equal(new Set(sortedIds(page)).size, 10);
+	assert.equal(sortedIds(page).includes(rows[0].id), false);
+	assert.equal(page.state.closed[rows[0].id].reason, 'evicted');
+	assert.equal(page.index, before);
+	assert.equal(page.tempIndex.trim().split('\n').length, 10);
+	const pendingRoot = join(loc.projectDir, 'TEMP_MEMORY');
+	const files = (await Promise.all(TYPES.map(type => readdir(join(pendingRoot, type))))).flat();
+	assert.equal(files.length, 10);
+	await propose(loc, [removal(rows[11])], event(-1, 'late'));
+	const current = await library(loc, config);
+	assert.deepEqual(sortedIds(current), sortedIds(page));
+	const first = decisionRows(loc.projectDir, current, [])[0];
+	const staleFile = current.pending[0];
+	await resolveCard(loc, 'reject', first.id);
+	await propose(loc, [removal(rows[11])], event(-1, 'late'));
+	await propose(loc, [removal(rows[10])], event(12));
+	assert.equal((await library(loc, config)).pending.length, 9);
+	await writeFile(join(pendingRoot, staleFile.path), staleFile.raw);
+	await rm(join(pendingRoot, 'TEMP_MEMORY.md'));
+	const recovered = await library(loc, config);
+	assert.equal(recovered.pending.length, 9);
+	assert.ok(!recovered.tempIndex.includes(staleFile.path));
+	assert.ok(!sortedIds(recovered).includes(rows[0].id));
+});
 
 test('A7 nine prior decisions plus three simultaneous sources retain the same ten in any arrival order', async (t) => {
 	for (const permutation of [
@@ -403,10 +401,10 @@ test('A7 nine prior decisions plus three simultaneous sources retain the same te
 		const rows = await fixture(loc, 12);
 		await propose(
 			loc,
-			rows.slice(0, 9).map((r) => replacement(r, 28)),
+			rows.slice(0, 9).map(removal),
 			event(1)
 		);
-		for (const k of permutation) await propose(loc, [replacement(rows[k], 29)], event(2, 's-' + (k + 10)));
+		for (const k of permutation) await propose(loc, [removal(rows[k])], event(2, 's-' + (k + 10)));
 		const book = await library(loc, config);
 		assert.deepEqual(
 			sortedIds(book),
@@ -416,48 +414,35 @@ test('A7 nine prior decisions plus three simultaneous sources retain the same te
 	}
 });
 
-test('A7 simultaneous incompatible proposals retire both, fence delayed work and allow a later correction', async (t) => {
-	for (const sequence of [
-		[30, 29],
-		[29, 30],
-	]) {
+test('A7 a committed correction fences equal-time and earlier evidence, including replays', async t => {
+	for (const [first, second] of [[30, 29], [29, 30]]) {
 		const loc = await setup(t);
 		const [row] = await fixture(loc, 1);
-		for (const day of sequence) await propose(loc, [replacement(row, day)], event(3, 's-' + day));
+		await propose(loc, [replacement(row, first)], event(3, 'first'));
+		for (const n of [2, 3])
+			assert.deepEqual((await propose(loc, [replacement(row, second)], event(n, 'other'))).statuses, ['stale']);
 		const book = await library(loc, config);
-		assert.equal(book.items[0].text, row.text);
+		assert.equal(book.items[0].text, replacement(row, first).text);
+		assert.equal(book.state.closed[row.id].reason, 'replaced');
 		assert.equal(book.pending.length, 0);
-		assert.equal(book.state.closed[row.id].reason, 'ambiguous');
 		await absentFile(join(loc.projectDir, 'TEMP_MEMORY', 'TEMP_MEMORY.md'));
-		for (const time of [2, 3])
-			assert.deepEqual((await propose(loc, [replacement(row, 28)], event(time, 'late'))).statuses, ['ambiguous']);
 		await propose(loc, [replacement(row, 31)], event(4));
-		const [card] = decisionRows(loc.projectDir, await library(loc, config), []);
-		assert.equal(card.proposed.text, replacement(row, 31).text);
-		await assert.rejects(resolveCard(loc, 'accept', card.id, true), /stale/u);
-		await resolveCard(loc, 'accept', card.id);
-		assert.equal((await library(loc, config)).items[0].text, card.proposed.text);
+		assert.equal((await library(loc, config)).items[0].text, replacement(row, 31).text);
 	}
 });
 
-test('A7 incompatible unqualified proposals and delete/update pairs stay silent regardless of arrival order', async (t) => {
+test('A7 same-batch incompatible corrections and delete/update pairs stay silent in either order', async t => {
 	for (const reverse of [false, true])
 		for (const deletion of [false, true]) {
 			const loc = await setup(t);
 			const [row] = await fixture(loc, 1);
-			const first = { ...replacement(row, 28), target_id: undefined };
-			const second = deletion
-				? { ...replacement(row, 25), op: 'delete' }
-				: { ...replacement(row, 30), target_id: undefined };
-			const pair = [
-				[first, event(2)],
-				[second, event(3)],
-			];
-			for (const [change, source] of reverse ? pair.reverse() : pair) await propose(loc, [change], source);
+			const pair = [replacement(row, 28), deletion ? removal(row) : replacement(row, 30)];
+			const result = await propose(loc, reverse ? pair.reverse() : pair, event(2));
+			assert.deepEqual(result.statuses, ['ambiguous', 'ambiguous']);
 			const book = await library(loc, config);
 			assert.equal(book.items[0].text, row.text);
 			assert.equal(book.pending.length, 0);
-			assert.equal(book.state.closed[row.id].reason, 'ambiguous');
+			assert.equal(book.state.store_revision, 0);
 		}
 });
 
@@ -479,15 +464,18 @@ test('A7 the whole batch stays silent for multiple targets and a split suggestio
 	assert.deepEqual(book.pending, []);
 });
 
-test('A7 ambiguous paraphrases withdraw only their own draft, while repeated dates respect years and conditions', async (t) => {
+test('A7 an ambiguous suggestion cannot overwrite an existing proposal or broaden its scope', async (t) => {
 	const loc = await setup(t);
 	const rows = await fixture(loc, 2);
-	await propose(loc, [replacement(rows[0], 29)], event(1));
-	await propose(loc, [replacement(rows[1], 29)], event(2));
-	await propose(loc, [{ ...replacement(rows[0], 29), text: '第一批或将于月底交付。' }], event(3));
+	await legacyDraft(loc, replacement(rows[0], 29), event(1));
+	await legacyDraft(loc, replacement(rows[1], 29), event(2));
+	const prior = await library(loc, config);
+	const result = await propose(loc, [{ ...replacement(rows[0], 29), text: '第一批或将于月底交付。' }], event(3));
+	assert.deepEqual(result.statuses, ['ambiguous']);
 	const book = await library(loc, config);
-	assert.deepEqual(sortedIds(book), [rows[1].id]);
-	assert.equal(book.state.closed[rows[0].id].reason, 'ambiguous');
+	assert.deepEqual(sortedIds(book), sortedIds(prior));
+	assert.equal(book.tempIndex, prior.tempIndex);
+	assert.equal(book.index, prior.index);
 	const a = { type: 'project', text: 'A 客户交付日为 12月29日' };
 	const b = { ...a, text: 'A 客户交付日为 2026-12-29' };
 	assert.ok(equivalent(a, b, '交付在 2026 年。2026-12-25'));
@@ -502,24 +490,22 @@ test('A7 ambiguous paraphrases withdraw only their own draft, while repeated dat
 		assert.equal(equivalent({ text: a }, { text: b }), false);
 });
 
-test('all ranking, rejection and approval paths honor operation replay receipts', async (t) => {
+test('replacement receipts prevent old evidence from superseding a newer correction', async (t) => {
 	const loc = await setup(t);
 	const [row] = await fixture(loc, 1);
 	const replacement1 = replacement(row, 29);
 	const first = await propose(loc, [replacement1], event(1));
-	assert.deepEqual(first.statuses, ['pending']);
-	const current = await library(loc, config);
-	const id = decisionRows(loc.projectDir, current, [])[0].id;
-	await resolveCard(loc, 'accept', id);
+	assert.deepEqual(first.statuses, ['replaced']);
+	await propose(loc, [replacement(row, 30)], event(2));
 	const done = await library(loc, config);
-	assert.equal(done.state.closed[row.id].reason, 'approved');
-	await propose(loc, [replacement1], event(1));
+	assert.equal(done.state.closed[row.id].reason, 'replaced');
+	assert.deepEqual((await propose(loc, [replacement1], event(1))).statuses, ['duplicate']);
 	const after = await library(loc, config);
 	assert.equal(after.state.store_revision, done.state.store_revision);
 	assert.equal(after.state.pending_revision, done.state.pending_revision);
 	assert.equal(after.pending.length, 0);
 	assert.equal(after.items.length, 1);
-	await assert.rejects(resolveCard(loc, 'accept', id), /stale/u);
+	assert.equal(after.items[0].text, replacement(row, 30).text);
 });
 
 test('unsafe record headers, type changes, credentials and invalid timestamps are rejected on read', () => {
@@ -541,29 +527,44 @@ test('unsafe record headers, type changes, credentials and invalid timestamps ar
 	assert.equal(parsed.text, original.text);
 });
 
-test('record limits apply before allocating, replacing or approving individual files', async (t) => {
+test('all memory documents share a fixed 64 KiB UTF-8 budget, independent of legacy options', async (t) => {
 	const loc = await setup(t);
-	await assert.rejects(
-		mutate(loc, (root, book) => applyProposals(root, book, [{ note: note(1) }], event(1)), { maxSourceBytes: 12 }),
-		/source-limit/u
-	);
-	await absentFile(file(loc.projectDir, 'MEMORY.md'));
-	const [row] = await fixture(loc, 1);
-	await propose(loc, [{ ...replacement(row, 29), detail: 'x'.repeat(3000) }], event(2));
-	await assert.rejects(
-		mutate(
-			loc,
-			(root, book) => {
-				const [card] = decisionRows(root, book, []);
-				return decide(root, book, [], { action: 'accept', id: card.id });
-			},
-			{ maxSourceBytes: 1024 }
-		),
-		/source-limit/u
-	);
-	const after = await library(loc, config);
-	assert.equal(after.pending.length, 1);
-	assert.match(after.index, /12-25/u);
+	const root = loc.projectDir;
+	const full = '\uFEFF' + '范'.repeat(21843) + 'ab\r\n';
+	assert.equal(Buffer.byteLength(full), 65536);
+	for (const path of ['memory/MEMORY.md', 'memory/Character/a.md', 'memory/notes/book.md',
+		'TEMP_MEMORY/TEMP_MEMORY.md', 'TEMP_MEMORY/project/a.md']) {
+		await withProject(loc, null, () => commit(root, [change(path, null, full)]));
+		await assert.rejects(withProject(loc, null, () => commit(root, [change(path, full, full + 'x')])),
+			path === 'memory/MEMORY.md' ? /index-full/u : /source-limit/u);
+		assert.equal(await readFile(join(root, path), 'utf8'), full);
+	}
+	await absentFile(join(root, '.memory-state/transactions/committed.json'));
+});
+
+test('a full index cannot grow during a save or rebuild, and a topic may reach exactly 64 KiB', async (t) => {
+	const loc = await setup(t);
+	const [row, orphan] = await fixture(loc, 2);
+	const path = join(loc.memoryDir, row.path);
+	const index = join(loc.memoryDir, 'MEMORY.md');
+	const header = '\uFEFF# 测试\r\n' + link(row) + '\r\n';
+	const full = header + ' '.repeat(65536 - Buffer.byteLength(header));
+	await writeFile(index, full);
+	const raw = encodeRecord({ ...row, detail: '详情' });
+	const padded = raw + ' '.repeat(65536 - Buffer.byteLength(raw));
+	await writeFile(path, padded);
+	const before = await library(loc, { ...config, maxSourceBytes: 1 });
+	assert.equal(before.items[0].detail, '详情');
+	assert.equal(before.index, full);
+	await assert.rejects(propose(loc, [note(4)], event(1)), /index-full/u);
+	await assert.rejects(mutate(loc, (root, book) => rebuildLocked(root, book, config)), /index-full/u);
+	assert.equal(await readFile(index, 'utf8'), full);
+	assert.equal(await readFile(join(loc.memoryDir, orphan.path), 'utf8'), encodeRecord(orphan));
+	await writeFile(path, padded + 'x');
+	const over = await library(loc, { ...config, maxSourceBytes: 1e9 });
+	assert.deepEqual(over.issues, ['source-limit']);
+	assert.equal(over.items.length, 0);
+	assert.equal(await readFile(path, 'utf8'), padded + 'x');
 });
 
 // Use an isolated Node process to die at the real publication boundaries.
@@ -633,7 +634,7 @@ for (const phase of ['before', 'formal', 'linked', 'fallback', 'retire', 'cleanu
 		const [row] = await fixture(loc, 1);
 		const draft = replacement(row, 29);
 		if (phase === 'linked' || phase === 'fallback') draft.type = 'reference';
-		await propose(loc, [draft], event(1));
+		await legacyDraft(loc, draft, event(1));
 		const prior = await library(loc, config);
 		await interrupt(phase, loc);
 		const first = await library(loc, config);
@@ -659,7 +660,7 @@ for (const phase of ['before', 'formal', 'linked', 'fallback', 'retire', 'cleanu
 test('A9 a third version blocks all recovery reads and keeps the owner’s files and intent intact', async (t) => {
 	const loc = await setup(t);
 	const [row] = await fixture(loc, 1);
-	await propose(loc, [replacement(row, 29)], event(1));
+	await legacyDraft(loc, replacement(row, 29), event(1));
 	await interrupt('formal', loc);
 	const target = file(loc.projectDir, row.path);
 	await writeFile(target, 'external version');
@@ -720,7 +721,7 @@ test('the candidate tree and private state reject directory aliases without writ
 test('a damaged TEMP_MEMORY index is isolated from formal reminders and search', async (t) => {
 	const loc = await setup(t);
 	const [row] = await fixture(loc, 1);
-	await propose(loc, [replacement(row, 29)], event(1));
+	await legacyDraft(loc, replacement(row, 29), event(1));
 	const index = join(loc.projectDir, 'TEMP_MEMORY', 'TEMP_MEMORY.md');
 	const original = await readFile(index);
 	const damaged = Buffer.from([0xc0, 0x80]);
@@ -743,7 +744,7 @@ test('owner repair skips broken and oversized siblings without hiding healthy li
 	const broken = join(loc.memoryDir, rows[1].path);
 	const unreadable = '---\nid: "oops\n---\nowner text';
 	const large = join(loc.memoryDir, rows[2].path);
-	const oversized = encodeRecord({ ...rows[2], detail: 'x'.repeat(1900) });
+	const oversized = encodeRecord({ ...rows[2], detail: 'x'.repeat(65536) });
 	await writeFile(broken, unreadable);
 	await writeFile(large, oversized);
 	const low = { ...config, maxSourceBytes: 1024 };
@@ -765,6 +766,7 @@ test('owner repair skips broken and oversized siblings without hiding healthy li
 	await propose(loc, [note(6)], event(1));
 	assert.match(await readFile(index, 'utf8'), /^# Memory\n\n- \[第 6/u);
 	await writeFile(broken, encodeRecord(rows[1]));
+	await writeFile(large, encodeRecord(rows[2]));
 	await mutate(loc, (root, book) => rebuildLocked(root, book, config));
 	const restored = await library(loc, config);
 	assert.equal(restored.state.skipped, 0);
@@ -775,7 +777,7 @@ test('owner repair skips broken and oversized siblings without hiding healthy li
 test('a recheck of an edited baseline invalidates the old binary choice', async (t) => {
 	const loc = await setup(t);
 	const [row] = await fixture(loc, 1);
-	await propose(loc, [replacement(row, 29)], event(1));
+	await legacyDraft(loc, replacement(row, 29), event(1));
 	await writeFile(join(loc.memoryDir, row.path), encodeRecord({ ...row, detail: 'changed baseline' }));
 	const [old] = decisionRows(loc.projectDir, await library(loc, config), []);
 	assert.equal(old.state, 'changed');
@@ -792,7 +794,7 @@ test('rechecking identical hand edits settles a single draft without rewriting i
 	const loc = await setup(t);
 	const [row] = await fixture(loc, 1);
 	const change = replacement(row, 29);
-	await propose(loc, [change], event(1));
+	await legacyDraft(loc, change, event(1));
 	const updated = { ...row, text: change.text };
 	const body = encodeRecord(updated);
 	await writeFile(join(loc.memoryDir, row.path), body);
@@ -812,7 +814,7 @@ test('protected annotations and missing originals cannot be bypassed by a stale 
 	const loc = await setup(t);
 	const rows = await fixture(loc, 2);
 	const draft = replacement(rows[0], 29);
-	await propose(loc, [draft], event(1));
+	await legacyDraft(loc, draft, event(1));
 	const [special] = decisionRows(loc.projectDir, await library(loc, config), []);
 	const index = join(loc.memoryDir, 'MEMORY.md');
 	await writeFile(index, link(rows[0]) + ' <!-- owner -->\n' + link(rows[1]) + '\n');
@@ -820,7 +822,7 @@ test('protected annotations and missing originals cannot be bypassed by a stale 
 	await assert.rejects(resolveCard(loc, 'recheck', special.id), /stale/u);
 	assert.match(await readFile(index, 'utf8'), /owner/u);
 	await writeFile(index, link(rows[0]) + '\n' + link(rows[1]) + '\n');
-	await propose(loc, [draft], event(2));
+	await legacyDraft(loc, draft, event(2));
 	await rm(join(loc.memoryDir, rows[0].path));
 	const duplicate = { ...rows[1], text: draft.text };
 	await writeFile(join(loc.memoryDir, duplicate.path), encodeRecord(duplicate));
@@ -906,12 +908,12 @@ test('legacy helpers generate a real shared-topic pair that migrates into one re
 	await absentFile(file(loc.projectDir, AUTO_FILE));
 });
 
-test('large index and journal writes preserve a Unicode pair straddling the output chunk boundary', async (t) => {
+test('large internal snapshot and journal writes preserve a Unicode pair straddling the output chunk boundary', async (t) => {
 	const loc = await setup(t);
 	const large = 'x'.repeat(32767) + '📋' + '记'.repeat(50000) + '\n';
-	await withProject(loc, null, (root) => commit(root, [change('memory/MEMORY.md', null, large)]));
-	assert.equal(await readFile(join(loc.memoryDir, 'MEMORY.md'), 'utf8'), large);
+	await withProject(loc, null, (root) => commit(root, [change('.memory-state/migration/large.json', null, large)]));
+	assert.equal(await readFile(join(loc.projectDir, '.memory-state/migration/large.json'), 'utf8'), large);
 	const second = '📋'.repeat(200000) + '\n';
-	await withProject(loc, null, (root) => commit(root, [change('memory/MEMORY.md', large, second)]));
-	assert.equal(await readFile(join(loc.memoryDir, 'MEMORY.md'), 'utf8'), second);
+	await withProject(loc, null, (root) => commit(root, [change('.memory-state/migration/large.json', large, second)]));
+	assert.equal(await readFile(join(loc.projectDir, '.memory-state/migration/large.json'), 'utf8'), second);
 });

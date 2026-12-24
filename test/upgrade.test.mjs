@@ -25,7 +25,7 @@ import {
 import test from 'node:test';
 import { HEADER, bullet } from '../fixtures/v07/auto-memory.js';
 import { makeTopic } from '../fixtures/v07/topics.js';
-import { archiveMemory, backupDirectory, backupKey, scanMemory, verifyArchive } from '../lib/backup.js';
+import { archiveMemory, backupDirectory, backupKey, scanMemory, sourceRanges, verifyArchive } from '../lib/backup.js';
 import { withDirectoryLock } from '../lib/filesystem.js';
 import { library, readLocked } from '../lib/library.js';
 import { migrationSummary, planMigration, rollback } from '../lib/migration.js';
@@ -1695,3 +1695,71 @@ if (process.env.DSH_TEST_LARGE_UPGRADE === '1')
 			})
 		);
 	});
+
+test('migration respects fixed file and generated index budgets before writing anything', async (t) => {
+	const compact = Array.from({ length: 1050 }, (_, i) => bullet('项目' + i, '第 ' + i + ' 批交付由客户确认。')).join('');
+	assert.ok(Buffer.byteLength(compact) <= 65536);
+	for (const [files, reason] of [
+		[{ 'MEMORY.md': 'x'.repeat(65537) }, /index-limit/u],
+		[{ 'MEMORY.md': compact }, /index-full/u],
+		[{ ...defaultFiles, 'topics/large.md': 'x'.repeat(65537) }, /source-limit/u],
+	]) {
+		const p = await setup(t, files, { maxSourceBytes: 1e9 });
+		await assert.rejects(p.upgrade(), reason);
+		await missing(join(p.root, STATE));
+		assert.deepEqual(await p.zips(), []);
+		for (const [name, value] of Object.entries(files)) assert.equal(await readFile(join(p.memory, name), encoding), value);
+	}
+});
+
+test('rollback archives a pre-existing over-limit migrated index without truncation', async (t) => {
+	const p = await setup(t);
+	await p.upgrade();
+	const file = join(p.memory, 'MEMORY.md');
+	const prev = await readFile(file, encoding);
+	await writeFile(file, prev + ' '.repeat(65537 - Buffer.byteLength(prev)));
+	const limited = await p.book();
+	assert.ok(limited.issues.includes('index-limit'));
+	await withProject(p.loc, null, root => rollback(root, limited));
+	assert.equal(await readFile(file, encoding), explicit);
+	assert.equal((await p.state()).migration.rolledBack, true);
+	assert.equal((await p.zips()).length, 2);
+});
+
+test('an older verified ZIP restores oversized originals byte for byte without enabling new oversized writes', async t => {
+	const originals = {
+		...defaultFiles,
+		'MEMORY.md': explicit + ' '.repeat(80 * 1024),
+		'topics/old.md': '旧材料'.repeat(8000),
+	};
+	const p = await setup(t, originals);
+	const snapshot = await scanMemory(p.root);
+	const zip = await archiveMemory(p.root, snapshot, 'MEMORY.md', null);
+	const ranges = sourceRanges(snapshot, Object.entries(originals));
+	// Reconstruct the metadata of a 0.8 migration, which accepted larger
+	// originals. Keep the actual original ZIP and its independently verified ranges.
+	await write(p.memory, 'MEMORY.md', explicit);
+	await rm(join(p.memory, 'topics/old.md'));
+	await p.upgrade();
+	const state = await p.state();
+	const info = state.migration;
+	const file = join(p.root, '.memory-state/migration', info.backup + '.json');
+	const metadata = JSON.stringify({ ...JSON.parse(await readFile(file, encoding)), zip, ranges });
+	await writeFile(file, metadata);
+	info.zip = zip;
+	info.backupHash = hash(metadata);
+	await writeFile(join(p.root, STATE), JSON.stringify(state));
+	await withProject(p.loc, null, async root => rollback(root, await readLocked(root, p.config)));
+	for (const [name, raw] of Object.entries(originals)) {
+		const restored = await readFile(join(p.memory, name));
+		assert.equal(hash(restored), hash(raw));
+		assert.deepEqual(restored, Buffer.from(raw));
+	}
+	const restored = await p.book();
+	assert.equal(restored.migration.rolledBack, true);
+	assert.equal(restored.migration.issue, 'index-limit');
+	await write(p.memory, 'MEMORY.md', explicit);
+	assert.equal((await p.book()).migration.issue, 'source-limit');
+	await write(p.memory, 'topics/old.md', '旧资料');
+	assert.equal((await p.book()).migration.issue, undefined);
+});

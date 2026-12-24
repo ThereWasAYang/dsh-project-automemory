@@ -2,6 +2,13 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
+## 0.9.0 — Unreleased
+
+- Keep one library per DSH workspace across title and directory changes. Support DSH 0.3 and 0.4, including multi-directory environments. Match unambiguous legacy libraries in place and preserve existing backups.
+- Browse the latest 10 memories by default. Set the total separately from the page size, which now stays in sync between the Session panel and configuration.
+- Every memory file, including the index, has a fixed 64 KiB limit. The prompts ask for concise notes.
+- Clear corrections take effect after backup. Undo or accept each change beside the composer. Sending the next turn or closing the host accepts it. Existing proposals and deletion requests retain their original review controls.
+
 ## 0.8.1 — 2026-12-24
 
 - Clarified the review prompt so explicit saves no longer ask the reviewer to generate notes. If validation fails, the assistant gets a short reason and skips that fact. Renaming it in the same turn does not trigger the same failed check. Independent facts can still be saved, and invalid results never authorize a write.

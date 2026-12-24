@@ -2,7 +2,7 @@
 
 [Back to the overview](../README.en.md) · [中文](installation.zh.md) · [Configuration](configuration.md)
 
-Use Node.js 24 or later and DSH `^0.3.0-rc.2`. Install the plugin in the profile you actually use.
+The 0.9.0 development build in this branch requires Node.js 24 or later and supports DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`. Install it in the profile you actually use. The published 0.8.1 package targets DSH 0.3. For 0.4 multi-directory workspaces, [install the local development folder](installation.md#install-a-local-folder).
 
 > **0.8.0 has been withdrawn.** If you installed 0.8.0 from npm, check for updates in the DSH plugin manager and upgrade directly to [0.8.1](CHANGELOG.md#081--2026-12-24). Keep your library and migration backups. Avoid writing to a migrated library with 0.7.0.
 
@@ -38,11 +38,19 @@ Reinstall the folder after editing the source. New conversations can use the plu
 
 ## Update and migrate
 
+**Before using the 0.9.0 development version**, back up any existing memory files larger than 64 KiB. This applies to each topic and the shared `MEMORY.md` index. An oversized index pauses normal reads and writes. The plugin leaves the original intact. Shorten it only after making a copy, and keep each complete Markdown link together. Migration also pauses if the new index would exceed 64 KiB. An owner-requested rollback restores verified originals byte for byte. Shorten any oversized originals before migrating again.
+
 **To update the plugin**, finish any active turns and close other DSH processes using the old plugin. Update all profiles that write to the same library. Quit DSH completely, including the system tray app if present, then restart and check the loaded version in the plugin manager.
 
 DSH cannot list npm updates for a local folder or `.tgz` installation. If the update check reports an unsupported source, install the npm package by name in the same profile and keep your existing `DSH_HOME`.
 
 For eligible npm installations, opening Project memory can query the host plugin manager for a compatible stable update. Successful results are cached per profile in this browser for up to 24 hours. Only the highest newer compatible stable version is offered. Skipping it or opening the native manager dismisses that version. Closing the panel keeps the reminder. Reconnecting allows another check. Git pins and local folders are excluded. The plugin never installs updates. Offline or unsupported hosts retain memory features.
+
+### Keep an existing workspace library
+
+Keep the same `DSH_HOME` and DSH workspace registry. Upgrade the plugin or DSH first, in either order. When the registry becomes available, the plugin matches the stored project path to a workspace’s main directory. It checks again on first access. A unique match in both directions lets it record the workspace ID in the original `.project.json`, preserving the previous path record. Registering ownership leaves notes, pending items and existing backups in place. It runs locally without a model request or confirmation.
+
+When several workspaces share the old main directory, multiple libraries claim a path, or the main directory changed before the first match, the plugin preserves the originals and skips uncertain assignments. It never merges stores or infers ownership from a secondary directory. After assignment, you can change any directory in that workspace.
 
 ### From 0.7.0
 

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Project Memory",
-    "description": "Search project memories by people, experience, work and references. Compare proposed changes, check sources and usage, and decide what to keep."
+    "description": "Search project notes by category. Browse recent memories, undo corrections and check extraction usage."
   },
   "config": {
     "autoExtract": "Review proposed saves and extract facts after completed turns. Multiple model requests may incur charges. Disable for local checks only.",
@@ -11,9 +11,8 @@
     "maxExtractAnswerBytes": "UTF-8 byte limit for the final assistant reply. Defaults to 4096 (4 KiB). Larger replies are omitted entirely. Raising the limit may increase token usage and latency.",
     "autoExtractTimeoutMs": "Timeout in milliseconds, from 1 to 2,147,483,647. Reasoning models get twice the time up to this ceiling.",
     "maxBytes": "Legacy loading switch. Zero disables loading and extraction. Any positive value preloads up to 256 saved index entries.",
-    "maxSourceBytes": "Per-note byte limit, at least 1. Larger files are withheld from model context.",
-    "maxAutoMemoryBytes": "Accepted for older profiles. This no longer limits formal storage or the review queue.",
-    "recentMemoryCount": "Default number of notes per page in the Session panel, from 1 to 20. Each client can override it.",
+    "recentMemoryCount": "Notes per page, from 1 to 20. Shared with the Session panel.",
+    "recentMemoryLimit": "Maximum recent notes or search matches to browse in the Session panel. Defaults to 10.",
     "indexFile": "Old top-level Markdown index for migration. The new index is always MEMORY.md."
   }
 }

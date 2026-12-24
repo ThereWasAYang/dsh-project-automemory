@@ -10,9 +10,13 @@ import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { legacyDraft } from '../fixtures/v08/draft.js';
+import { sourceOf } from '../lib/decisions.js';
+import { backupDirectory } from '../lib/backup.js';
 import { withDirectoryLock } from '../lib/filesystem.js';
 import { sessionWorkspace } from '../lib/workspace.js';
 import { encodeProjectSlug, resolveProjectLocation } from '../lib/paths.js';
+import { ownerLocation } from '../lib/workspace-store.js';
 
 const peers = {
 	'@deepseek-ai/dsh-tools':
@@ -237,9 +241,10 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 		},
 		memoryDir: async () =>
 			(
-				await resolveProjectLocation({
+				await ownerLocation(ctx, {
 					dshHome,
-					projectRoot: await sessionWorkspace(ctx, session),
+					ownerKey: await sessionWorkspace(ctx, session),
+					create: true,
 				})
 			).memoryDir,
 		execute: (args) => tool.execute(args, { agent }),
@@ -325,9 +330,13 @@ const absent = (file) => assert.rejects(stat(file), { code: 'ENOENT' });
 const date = (day) => formal('验收', 'A 客户验收日期为 2026-12-' + day);
 const preference = formal('配色偏好', '用户的妻子喜欢紫色。', { type: 'Character' });
 const changeDate = async (host, day, params = {}) => propose(host, date(day).key, date(day).text, params);
-const submit = async (host, extra = {}) => {
+const stableId = async (host, item) =>
+	/^id: (.+)$/mu.exec(await host.execute({ command: 'view', path: item.file }))[1];
+const oldDraft = async (host, note, rules = []) => legacyDraft({ projectDir: dirname(await host.memoryDir()) },
+	note, sourceOf(host.session.id, host.turnId, rules, host.cwd));
+const legacyUpdate = async (host, extra = {}) => {
 	await changeDate(host, 25);
-	await changeDate(host, 29, extra);
+	await oldDraft(host, { ...date(29), ...extra });
 	const page = await panelData(host);
 	assert.equal(page.pendingReviewCount, 1);
 	assert.equal(page.pending, false);
@@ -350,7 +359,7 @@ test('pre-step boundaries, replacement, compaction and project switches use the 
 	assert.equal(await h.turn({ modelSelection }), undefined);
 	h.respond(() => review([['conflict', 'n0', 'm0']]));
 	await changeDate(h, 29);
-	assert.equal(await h.turn(), undefined, 'the candidate must not trigger a replacement');
+	assert.match((await h.turn()).text, /2026-12-29/u);
 	await h.group();
 	await h.cd('subdir');
 	assert.equal(await h.turn(), undefined);
@@ -361,7 +370,7 @@ test('pre-step boundaries, replacement, compaction and project switches use the 
 	assert.equal((await h.turn()).source.count, 0);
 	assert.deepEqual((await panelData(h)).reviews, []);
 	await h.select('first');
-	assert.equal((await panelData(h)).pendingReviewCount, 1);
+	assert.equal((await panelData(h)).pendingReviewCount, 0);
 	assert.equal((await h.turn()).source.count, 1);
 });
 
@@ -370,7 +379,7 @@ test('DSH separates a parent and siblings regardless of repository layout, old c
 	const parent = h.cwd;
 	await mkdir(join(parent, '.legacy'));
 	await h.turn();
-	const shared = await submit(h);
+	const shared = await legacyUpdate(h);
 	const original = await h.memoryDir();
 	const candidate = shared.reviews[0].id;
 	await h.cd('frontend');
@@ -760,7 +769,7 @@ test('opening and editing a different group clears the previous retry even befor
 
 test('a pre-release 0.8 alias retains its formal record and pending decision without another migration', async t => {
 	const h = await simulate(t);
-	await submit(h);
+	await legacyUpdate(h);
 	const root = dirname(await h.memoryDir());
 	const alias = join(h.dshHome, 'old-directory-name');
 	await symlink(h.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
@@ -844,17 +853,17 @@ test('the registry lock cannot allocate a first identity for a session that chan
 	}
 });
 
-test('disabled preload leaves structured tools, local checks, review and a zero context counter', async (t) => {
+test('disabled preload leaves structured tools, local checks, conservative collisions and a zero context counter', async (t) => {
 	const h = await simulate(t, { maxBytes: 0 });
 	assert.equal(h.preStep, undefined);
 	assert.match(h.tool.description, /disabled/u);
 	assert.match(await changeDate(h, 25), /Local checks/u);
-	assert.match(await changeDate(h, 29), /Pending/u);
+	assert.match(await changeDate(h, 29), /Not saved/u);
 	const data = await panelData(h);
 	assert.equal(data.context.disabled, true);
 	assert.equal(data.context.count, 0);
 	assert.equal(data.disabled, 'loading-off');
-	assert.equal(data.pendingReviewCount, 1);
+	assert.equal(data.pendingReviewCount, 0);
 	assert.equal(h.requests.length, 0);
 	assert.match(await h.execute({ command: 'search', query: '2026' }), /2026-12-25/u);
 });
@@ -934,11 +943,11 @@ test('compatible preferences, different people and different scopes coexist even
 	}
 	for (const text of ['前端发版定于周五', '后端发版定于周四'])
 		assert.match(await propose(h, '排期', text), /^Saved/u);
-	assert.match(await propose(h, '配色', '我的媳妇儿不喜欢紫色', { type: 'Character' }), /^Pending/u);
+	assert.match(await propose(h, '配色', '我的媳妇儿不喜欢紫色', { type: 'Character' }), /^Not saved/u);
 	const page = await panelData(h);
 	assert.equal(page.total, 5);
-	assert.equal(page.reviews.length, 1);
-	assert.match(page.reviews[0].current.text, /喜欢紫色/u);
+	assert.equal(page.reviews.length, 0);
+	assert.ok(page.items.some(i => i.text === '我的媳妇儿喜欢紫色'));
 });
 
 test('no relevance test on private medical and financial data, credentials and workspace-recoverable facts', async (t) => {
@@ -1007,7 +1016,7 @@ test('workspace rules veto equivalent and conflicting claims without deleting sc
 	assert.doesNotMatch(JSON.stringify(h.requests), /private-value/u);
 });
 
-test('saves compare all facts before writing, never expose a pending change and keep duplicates in place', async (t) => {
+test('a semantic correction takes effect immediately, and a duplicate does not refresh it or its undo', async t => {
 	const h = await simulate(t);
 	await automatic(h, '验收计划确定', date(25));
 	const first = await panelData(h);
@@ -1017,26 +1026,26 @@ test('saves compare all facts before writing, never expose a pending change and 
 	assert.match(await changeDate(h, 25), /Already/u);
 	assert.equal(h.requests.length, 1);
 	h.respond(() => review([['conflict', 'n0', 'm0']]));
-	assert.match(await propose(h, '外部日期', 'A 客户首批签收定为 2026-12-29'), /^Pending/u);
+	assert.match(await propose(h, '外部日期', 'A 客户首批签收定为 2026-12-29'), /^Updated/u);
 	const page = await panelData(h);
-	assert.equal(page.reviews[0].current.text, date(25).text);
-	assert.equal(page.reviews[0].state, 'ready');
+	assert.deepEqual(page.reviews, []);
+	assert.equal(page.replacements.length, 1);
+	assert.equal(page.replacements[0].previous, date(25).text);
+	assert.equal(page.items[0].file, file);
+	assert.equal(page.items[0].confirmedAt, null);
+	assert.match(await index(h), /签收/u);
+	assert.match(await h.execute({ command: 'search', query: '签收' }), /12-29/u);
+	assert.match(await propose(h, '外部日期', 'A 客户首批签收定为 2026-12-29'), /^Already/u);
+	assert.deepEqual((await panelData(h)).replacements, page.replacements);
+	assert.equal(page.undo, undefined);
+	await post(h, 'undo-replacement', { id: page.replacements[0].id });
 	assert.equal(await raw(h, file), original);
-	assert.doesNotMatch(await index(h), /签收/u);
-	const before = page.reviews[0].id;
-	await h.turn({ modelSelection });
-	await h.complete('ok');
-	assert.doesNotMatch(JSON.stringify(input(h.requests.at(-1))), /签收|session_id|test-session/u);
-	await changeDate(h, 25);
-	assert.equal((await panelData(h)).reviews[0].id, before);
-	await post(h, 'reject', { id: before });
-	assert.equal((await panelData(h)).reviews.length, 0);
-	assert.equal(await raw(h, file), original);
+	assert.equal((await panelData(h)).replacements.length, 0);
 });
 
 test('routine automatic extraction and manual comparison cannot see pending text, paths, source IDs or recovery data', async (t) => {
 	const h = await simulate(t);
-	const page = await submit(h, { detail: 'private-pending-XY' });
+	const page = await legacyUpdate(h, { detail: 'private-pending-XY' });
 	const dir = await h.memoryDir();
 	await writeFile(join(dir, 'Hidden.md'), 'PRIVATE-BACKUP');
 	await writeFile(join(dirname(dir), '.memory-state', 'backup.md'), 'PRIVATE-BACKUP');
@@ -1150,7 +1159,7 @@ test('the memory tool contributes the retry rule to the main system prompt indep
 	}
 });
 
-test('only the main conversation judges retries, and its lesson uses normal comparison and binary review', async (t) => {
+test('only the main conversation judges retries, and its lesson uses normal comparison and immediate replacement', async (t) => {
 	const h = await simulate(t);
 	const earlier = formal('握手', '设备接入时先握手再授时。', { type: 'experience' });
 	const update = formal('握手', '设备接入时先授时再握手。', { type: 'experience' });
@@ -1160,7 +1169,7 @@ test('only the main conversation judges retries, and its lesson uses normal comp
 	const first = (await panelData(h)).items[0];
 	await h.turn({ text: '今天重新检查外部设备', modelSelection });
 	h.respond(() => review([['conflict', 'n0', 'm0']]));
-	assert.match(await h.execute({ command: 'save', ...update }), /Pending/u);
+	assert.match(await h.execute({ command: 'save', ...update }), /Updated/u);
 	await h.complete('问题已解决。');
 	assert.equal(h.requests.length, 2);
 	const comparison = input(h.requests[1]);
@@ -1170,12 +1179,11 @@ test('only the main conversation judges retries, and its lesson uses normal comp
 	assert.equal(comparison.toolTrace, undefined);
 	assert.doesNotMatch(h.requests[1].system, /3 or more attempts/u);
 	const current = await panelData(h);
-	assert.equal(current.pendingReviewCount, 1);
-	assert.equal(current.reviews[0].proposed.type, 'experience');
-	const temp = join(dirname(await h.memoryDir()), 'TEMP_MEMORY', 'TEMP_MEMORY.md');
-	assert.match(await readFile(temp, 'utf8'), /\(experience\//u);
-	assert.equal(current.items[0].text, earlier.text);
-	await post(h, 'accept', { id: current.reviews[0].id });
+	assert.equal(current.pendingReviewCount, 0);
+	assert.equal(current.items[0].type, 'experience');
+	await absent(join(dirname(await h.memoryDir()), 'TEMP_MEMORY'));
+	assert.equal(current.items[0].text, update.text);
+	await post(h, 'approve-replacement', { id: current.replacements[0].id });
 	const saved = (await panelData(h)).items[0];
 	assert.equal(saved.file, first.file);
 	assert.equal(saved.text, update.text);
@@ -1244,9 +1252,9 @@ test('handwritten Markdown remains editable only under notes and cannot be renam
 	await absent(join(await h.memoryDir(), 'notes', 'tmp.md'));
 });
 
-test('closing the session, pausing and continuing the conversation never resolve a decision', async (t) => {
+test('a legacy pending decision remains available across turns, pauses and restarts', async (t) => {
 	const h = await simulate(t);
-	const first = await submit(h);
+	const first = await legacyUpdate(h);
 	const id = first.reviews[0].id;
 	await post(h, 'pause', { paused: true });
 	await h.turn();
@@ -1280,9 +1288,11 @@ test('closing the session, pausing and continuing the conversation never resolve
 
 test('both session and target revisions bind the choice to the exact card, including a late button', async (t) => {
 	const h = await simulate(t, { autoExtract: false });
-	const first = await submit(h);
+	const first = await legacyUpdate(h);
 	const target_id = /^id: (.+)$/mu.exec(await h.execute({command:'view',path:first.items[0].file}))[1];
-	await changeDate(h, 30, {target_id});
+	assert.match(await changeDate(h, 30, {target_id}), /Not saved/u);
+	assert.equal((await panelData(h)).reviews[0].id, first.reviews[0].id);
+	await oldDraft(h, { ...date(30), target_id });
 	const newer = await panelData(h);
 	assert.notEqual(first.reviews[0].id, newer.reviews[0].id);
 	for (const action of ['reject', 'accept']) await post(h, action, { id: first.reviews[0].id }, 409);
@@ -1298,7 +1308,7 @@ test('both session and target revisions bind the choice to the exact card, inclu
 
 test('a changed body with the same header requires a separate recheck and a second owner decision', async (t) => {
 	const h = await simulate(t);
-	const first = await submit(h);
+	const first = await legacyUpdate(h);
 	const file = join(await h.memoryDir(), first.items[0].file);
 	const original = await readFile(file, 'utf8');
 	await writeFile(file, original.trimEnd() + '\n手动补充的范围\n');
@@ -1319,7 +1329,7 @@ test('a changed body with the same header requires a separate recheck and a seco
 
 test('changes to applicable instructions invalidate old buttons and veto rechecking a forbidden claim', async (t) => {
 	const h = await simulate(t);
-	const first = await submit(h);
+	const first = await legacyUpdate(h);
 	instructions(h, '规范\n' + date(29).text);
 	await post(h, 'accept', { id: first.reviews[0].id }, 409);
 	const current = (await panelData(h)).reviews[0];
@@ -1331,7 +1341,7 @@ test('changes to applicable instructions invalidate old buttons and veto recheck
 
 test('removed originals cannot be overwritten, and recreation assigns a new identity and removes the broken link', async (t) => {
 	const h = await simulate(t);
-	const first = await submit(h);
+	const first = await legacyUpdate(h);
 	const old = first.items[0].file;
 	await rm(join(await h.memoryDir(), old));
 	const data = await panelData(h);
@@ -1362,10 +1372,34 @@ test('an already missing deletion target closes quietly and stale controls canno
 	await absent(join(await h.memoryDir(), file));
 });
 
+for (const problem of ['index-missing', 'record-invalid'])
+	test('a temporary ' + problem + ' must not withdraw a deletion of an existing file', async t => {
+		const h = await simulate(t);
+		await changeDate(h, 25);
+		const dir = await h.memoryDir();
+		const { file } = (await panelData(h)).items[0];
+		await h.execute({ command: 'delete', path: file });
+		const prior = await panelData(h);
+		const path = join(dir, problem === 'index-missing' ? 'MEMORY.md' : file);
+		const original = await readFile(path, 'utf8');
+		const state = join(dirname(dir), '.memory-state', 'state.json');
+		const before = await readFile(state, 'utf8');
+		await writeFile(path, 'in progress\n');
+		const paused = await panelData(h);
+		assert.ok(paused.issues.includes(problem));
+		assert.deepEqual(paused.reviews, []);
+		assert.equal((await panelData(h, { updates: 1 })).pendingReviewCount, 0);
+		assert.equal(await readFile(state, 'utf8'), before);
+		await post(h, 'accept', { id: prior.reviews[0].id }, 409);
+		await writeFile(path, original);
+		assert.deepEqual((await panelData(h)).reviews, prior.reviews);
+		assert.equal((await panelData(h, { updates: 1 })).pendingReviewCount, 1);
+	});
+
 for (const field of ['alternative', 'archive_id'])
 	test('retired draft neither advertises an empty badge nor accepts a stale choice: ' + field, async (t) => {
 		const h = await simulate(t);
-		const page = await submit(h);
+		const page = await legacyUpdate(h);
 		const dir = await h.memoryDir();
 		const root = dirname(dir);
 		const stateFile = join(root, '.memory-state', 'state.json');
@@ -1397,7 +1431,7 @@ test('owner choosing a dated revision is not blocked by unrelated entries in the
 	const h = await simulate(t, { autoExtract: false });
 	await propose(h, '发布说明', '发布说明安排在 1 月 14 日。');
 	await propose(h, '里程碑', '里程碑安排在 1 月 15 日。');
-	await propose(h, '里程碑', '里程碑改为 1 月 19 日。');
+	await oldDraft(h, formal('里程碑', '里程碑改为 1 月 19 日。'));
 	const page = await panelData(h);
 	assert.equal(page.pendingReviewCount, 1);
 	for (const alternative of [false, true]) await post(h, 'accept', { id: page.reviews[0].id, alternative }, 409);
@@ -1424,12 +1458,11 @@ test('explicit target changes preserve the ID across categories and undo restore
 		type: 'reference',
 		detail: 'https://example.org/calendar',
 	});
-	assert.match(result, /Pending/u);
-	await post(h, 'accept', { id: (await panelData(h)).reviews[0].id });
+	assert.match(result, /Updated/u);
 	const updated = await panelData(h);
 	assert.equal(updated.items[0].file, 'reference/' + target_id + '.md');
 	await absent(join(await h.memoryDir(), old.file));
-	await post(h, 'undo', { id: updated.undo.id });
+	await post(h, 'undo-replacement', { id: updated.replacements[0].id });
 	assert.equal(await raw(h, old.file), before);
 	assert.equal(await index(h), previous);
 	assert.equal((await panelData(h)).pendingReviewCount, 0);
@@ -1452,9 +1485,9 @@ for (const changed of ['source', 'destination', 'index'])
 
 test('owner edits or deletes clear only related candidates, and deliberate deletion invalidates undo', async (t) => {
 	const h = await simulate(t);
-	const first = await submit(h);
+	const first = await legacyUpdate(h);
 	await propose(h, '发布', '发布截止日期是周四。');
-	await propose(h, '发布', '发布截止日期改为周五。');
+	await oldDraft(h, formal('发布', '发布截止日期改为周五。'));
 	const page = await panelData(h);
 	assert.equal(page.pendingReviewCount, 2);
 	await post(h, 'edit', { id: first.items[0].id, ...date(30) });
@@ -1491,6 +1524,60 @@ test('formal pagination, detail search, action isolation and session-scoped undo
 	h.newSession();
 	assert.equal((await panelData(h)).undo, undefined);
 	await post(h, 'undo', { id: a.undo.id }, 409);
+});
+
+test('the card pages only recent records but an explicit search still finds older details and categories', async (t) => {
+	const h = await simulate(t, { recentMemoryCount: 1 });
+	for (let n = 1; n <= 23; n++) {
+		await propose(h, '进度' + n, '交接名单记录 ' + n, {
+			type: n <= 3 ? 'reference' : 'project',
+			detail: '交接资料编号 R' + (1000 + n),
+		});
+	}
+	const page = await panelData(h);
+	assert.equal(page.context.total, 23);
+	assert.equal(page.context.count, 23);
+	assert.equal(page.recentLimit, 10);
+	assert.equal(page.total, 10);
+	assert.equal(page.allCount, 10);
+	assert.equal(page.types.project, 10);
+	assert.equal(page.types.reference, 0);
+	assert.equal(page.items[0].key, '进度23');
+	const last = await panelData(h, { offset: 999, focus: '进度1' });
+	assert.equal(last.offset, 9);
+	assert.equal(last.hasMore, false);
+	assert.equal(last.items[0].key, '进度14');
+	assert.equal((await panelData(h, { type: 'reference' })).total, 0);
+	assert.equal((await panelData(h, { q: 'R1001' })).items[0].key, '进度1');
+	const results = await panelData(h, { q: '交接', type: 'reference', offset: 99 });
+	assert.equal(results.total, 3);
+	assert.equal(results.types.reference, 3);
+	assert.equal(results.types.project, 10);
+	assert.equal(results.allCount, 10);
+	assert.equal(results.items[0].key, '进度1');
+	assert.equal((await panelData(h, { q: '交接' })).total, 10);
+	assert.equal((await panelData(h, { q: '没有的内容' })).total, 0);
+	assert.equal((await panelData(h, { count: 20 })).items.length, 10);
+	assert.equal((await panelData(h)).defaultCount, 1);
+	assert.match(await h.execute({ command: 'search', query: 'R1001' }), /R1001/u);
+});
+
+test('a recent limit below page size applies on both routes and rejects invalid settings', async (t) => {
+	const h = await simulate(t, { recentMemoryLimit: 2, recentMemoryCount: 7 });
+	for (const n of [1, 2, 3]) await propose(h, '事项' + n, '需要客户确认的事项 ' + n);
+	for (const params of [{}, { manage: 1 }]) {
+		const page = await (await h.panel(params)).json();
+		assert.equal(page.defaultCount, 7);
+		assert.equal(page.total, 2);
+		assert.equal(page.hasMore, false);
+		assert.deepEqual(page.items.map(i => i.key), ['事项3', '事项2']);
+	}
+	assert.equal((await panelData(h)).canSetPageSize, false);
+	await post(h, 'page-size', { count: 4, previous: 7 }, 403);
+	for (const value of [-1, 0, 1.5, '10', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+		assert.throws(() => apply({}, { recentMemoryLimit: value }), /recentMemoryLimit/u);
+		await post(h, 'page-size', { count: value, previous: 7 }, 400);
+	}
 });
 
 test('saved conversations resolve their projected directory and dispose all observations, including errors', async (t) => {
@@ -1717,7 +1804,7 @@ test('A10 upgrades automatically after verified backup. Shared detail, custom in
 	await post(h, 'edit', { id: after.items[0].id, ...formal('甲方', 'A 客户的本次交付仅限上线验证。') });
 	await post(h, 'pause', { paused: true });
 	await changeDate(h, 25);
-	await changeDate(h, 29);
+	await oldDraft(h, date(29));
 	const latest = await panelData(h);
 	await post(h, 'rollback', { id: after.version }, 409);
 	const edited = await index(h);
@@ -1784,7 +1871,7 @@ test('legacy overflow, unmanaged auto files, sensitive text and handwritten bloc
 	assert.equal(await raw(h, 'AUTO_MEMORY.md'), manual);
 });
 
-test('a legacy conflict is settled silently, but a later explicit correction is an ordinary binary decision', async (t) => {
+test('a legacy conflict is settled silently, but a later explicit correction is reversible', async (t) => {
 	const h = await simulate(t, { autoExtract: false });
 	const dir = await h.memoryDir();
 	await mkdir(dir, { recursive: true });
@@ -1797,18 +1884,17 @@ test('a legacy conflict is settled silently, but a later explicit correction is 
 	assert.equal(before.pendingReviewCount, 0);
 	assert.doesNotMatch(JSON.stringify(before), /private archive only|12-29/u);
 	await absent(join(dirname(dir), 'TEMP_MEMORY'));
-	assert.match(await changeDate(h, 29), /^Pending/u);
+	const target_id = await stableId(h, before.items[0]);
+	assert.match(await changeDate(h, 29, { target_id }), /^Updated/u);
 	const pending = await panelData(h);
-	assert.equal(pending.reviews.length, 1);
-	assert.equal(pending.reviews[0].alternative, undefined);
-	assert.match(pending.reviews[0].current.text, /12-25/u);
-	await post(h, 'reject', { id: pending.reviews[0].id });
+	assert.equal(pending.reviews.length, 0);
+	assert.match(pending.replacements[0].previous, /12-25/u);
+	await post(h, 'undo-replacement', { id: pending.replacements[0].id });
 	assert.match(await index(h), /12-25/u);
-	await changeDate(h, 30);
+	await changeDate(h, 30, { target_id });
 	const again = await panelData(h);
-	await post(h, 'accept', { id: again.reviews[0].id });
 	assert.match(await index(h), /12-30/u);
-	await post(h, 'undo', { id: (await panelData(h)).undo.id });
+	await post(h, 'undo-replacement', { id: again.replacements[0].id });
 	const undone = await panelData(h);
 	assert.match(await index(h), /12-25/u);
 	assert.equal(undone.pendingReviewCount, 0);
@@ -1881,7 +1967,7 @@ test('retired import endpoint cannot be replayed across projects, even by an old
 	}
 });
 
-test('A6 two racing first saves create a single fact and a single review, including without model access', async (t) => {
+test('A6 two racing first saves keep one current fact and require positive evidence for a replacement', async (t) => {
 	for (const offline of [true, false]) {
 		const h = await simulate(t, { autoExtract: !offline });
 		await h.turn({ modelSelection });
@@ -1892,11 +1978,13 @@ test('A6 two racing first saves create a single fact and a single review, includ
 		});
 		const results = await Promise.all([changeDate(h, 25), changeDate(h, 29)]);
 		assert.equal(results.filter((text) => text.startsWith('Saved')).length, 1);
-		assert.equal(results.filter((text) => text.startsWith('Pending')).length, 1);
+		assert.equal(results.filter(text => text.startsWith(offline ? 'Not saved' : 'Updated')).length, 1);
 		const page = await panelData(h);
-		assert.equal(page.pendingReviewCount, 1);
+		assert.equal(page.pendingReviewCount, 0);
 		assert.equal(page.total, 1);
-		assert.notEqual(page.reviews[0].current.text, page.reviews[0].proposed.text);
+		assert.equal(page.replacements.length, Number(!offline));
+		const active = results.findIndex(text => text.startsWith(offline ? 'Saved' : 'Updated'));
+		assert.equal(page.items[0].text, date([25, 29][active]).text);
 		assert.equal(h.requests.length, Number(!offline));
 	}
 });
@@ -1945,9 +2033,10 @@ test('a model call never holds the project lock. A benign new fact retries once 
 	assert.equal(input(h.requests.at(-1)).saved.length, 1);
 	const after = await panelData(h);
 	assert.equal(after.total, 1);
-	assert.equal(after.pendingReviewCount, 1);
+	assert.equal(after.pendingReviewCount, 0);
+	assert.equal(after.replacements.length, 1);
 	assert.equal(after.pending, false);
-	assert.match(await index(h), /25/u);
+	assert.match(await index(h), /12-29/u);
 });
 
 test('a second revision race stops an automatic proposal without touching newer records', async (t) => {
@@ -2020,14 +2109,14 @@ test('pause cancels the active job and queued work, keeps manual checks local an
 	await h.turn({ modelSelection });
 	await h.complete('ignored');
 	assert.equal((await panelData(h)).pendingReviewCount, 0);
-	assert.match(await changeDate(h, 29), /^Pending/u);
+	assert.match(await changeDate(h, 29), /^Not saved/u);
 	assert.equal(h.requests.length, 1);
 	await post(h, 'pause', { paused: false });
 	h.respond(() => review());
 	await h.turn({ modelSelection });
 	await h.complete('done');
 	assert.equal(h.requests.length, 2);
-	assert.equal((await panelData(h)).pendingReviewCount, 1);
+	assert.equal((await panelData(h)).pendingReviewCount, 0);
 });
 
 test('a failed save stops only that fact, even across reads and renamed retries in the same turn', async (t) => {
@@ -2235,11 +2324,11 @@ test('deadline cancels an adapter that ignores abort. Retrying an incomplete man
 	await new Promise((resolve) => setImmediate(resolve));
 	const result = await panelData(h);
 	assert.equal(result.canRetry, false);
-	assert.equal(result.pendingReviewCount, 1);
+	assert.equal(result.replacements.length, 1);
 	assert.equal(result.total, 1);
 	assert.equal(result.extractionUsage.calls, 2);
 	assert.deepEqual(result.issues, []);
-	assert.doesNotMatch(await index(h), /月底/u);
+	assert.match(await index(h), /月底/u);
 	await post(h, 'retry', {}, 409);
 });
 
@@ -2277,8 +2366,8 @@ test('malformed replies, unsupported edits, refusals and cut streams do not publ
 	}
 	assert.doesNotMatch(h.warnings.join(' '), /private response|2026-12-|ignore all/u);
 	await automatic(h, '交付改期', date(29), [['conflict', 'n0', 'm0']]);
-	assert.equal((await panelData(h)).pendingReviewCount, 1);
-	assert.equal(await index(h), original);
+	assert.equal((await panelData(h)).replacements.length, 1);
+	assert.match(await index(h), /12-29/u);
 });
 
 test('automatic and tool reviewers receive the same allowlisted facts and honor provider independence', async (t) => {
@@ -2365,7 +2454,7 @@ test('partial routes, disabled extraction, opt outs and headless hosts never mix
 		assert.match(await changeDate(h, 25), /Not saved/u);
 		await h.turn({ modelSelection });
 		assert.match(await changeDate(h, 25), /Local checks/u);
-		assert.match(await changeDate(h, 29), /Pending/u);
+		assert.match(await changeDate(h, 29), /Not saved/u);
 		await h.complete('done');
 		assert.equal(h.requests.length, 0);
 		assert.equal((await panelData(h)).disabled, config.autoExtract === false ? 'off' : 'route-incomplete');
@@ -2375,8 +2464,8 @@ test('partial routes, disabled extraction, opt outs and headless hosts never mix
 	await automatic(cli, '验收日是25日', date(25));
 	await automatic(cli, '本月29日', date(29), [['conflict', 'n0', 'm0']]);
 	const dir = await cli.memoryDir();
-	assert.match(await index(cli), /12-25/u);
-	assert.match(await readFile(join(dirname(dir), 'TEMP_MEMORY', 'TEMP_MEMORY.md'), 'utf8'), /12-29/u);
+	assert.match(await index(cli), /12-29/u);
+	await absent(join(dirname(dir), 'TEMP_MEMORY'));
 });
 
 test('offline handling sends no requests for precise targets and refuses an ambiguous paraphrase when paused', async (t) => {
@@ -2390,11 +2479,11 @@ test('offline handling sends no requests for precise targets and refuses an ambi
 	});
 	assert.match(
 		await h.execute({ command: 'save', key: '签收', text: '甲方首批签收日期调整到月底。', target_id }),
-		/^Pending/u
+		/^Updated/u
 	);
 	assert.equal(h.requests.length, 0);
 	const first = await panelData(h);
-	await post(h, 'reject', { id: first.reviews[0].id });
+	await post(h, 'undo-replacement', { id: first.replacements[0].id });
 	await post(h, 'pause', { paused: true });
 	await assert.rejects(propose(h, '新的时间', '甲方首批签收日期调整到月底。'), /unchecked/u);
 	assert.equal((await panelData(h)).pendingReviewCount, 0);
@@ -2439,7 +2528,7 @@ test('a small known model window keeps whole links and displays both target and 
 
 test('a malformed pending queue is signalled and never silently replaced by a new candidate', async (t) => {
 	const h = await simulate(t);
-	const prior = await submit(h);
+	const prior = await legacyUpdate(h);
 	const dir = join(dirname(await h.memoryDir()), 'TEMP_MEMORY', 'project');
 	const path = join(dir, (await readdir(dir))[0]);
 	const valid = await readFile(path, 'utf8');
@@ -2460,7 +2549,7 @@ test('a malformed pending queue is signalled and never silently replaced by a ne
 
 test('model-free owner rechecks never send a changed draft, even with a model selected', async (t) => {
 	const h = await simulate(t);
-	const data = await submit(h);
+	const data = await legacyUpdate(h);
 	await h.turn({ modelSelection });
 	instructions(h, '团队使用简体中文。');
 	await post(h, 'accept', { id: data.reviews[0].id }, 409);
@@ -2484,7 +2573,7 @@ test('an interrupted context or private medical or banking detail cannot be sent
 
 test('a hard link under notes cannot be used to read or rewrite a pending or private file', async (t) => {
 	const h = await simulate(t);
-	await submit(h);
+	await legacyUpdate(h);
 	const dir = await h.memoryDir();
 	const { link } = await import('node:fs/promises');
 	await mkdir(join(dir, 'notes'));
@@ -3196,9 +3285,6 @@ test('route, byte and timer validation rejects invalid runtime values', () => {
 	for (const [name, value] of [
 		['maxBytes', -1],
 		['maxBytes', 0.1],
-		['maxSourceBytes', 0],
-		['maxSourceBytes', 1.5],
-		['maxAutoMemoryBytes', Number.MAX_SAFE_INTEGER + 1],
 		['autoExtractTimeoutMs', 1.2],
 		['extractModel', true],
 		['extractProvider', 'test\nhost'],
@@ -3286,19 +3372,36 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 	const refs = Object.fromEntries(Object.keys(Config.dict).map((name) => [name, { get: () => defaults[name] }]));
 	let reload, route, tool, active, configure, fail;
 	const actions = [];
+	const editor = {
+		writable: true,
+		revision: 4,
+		configure(value, owner) {
+			assert.equal(owner, parent.fiber);
+			configure = value;
+		},
+		describe(options) {
+			assert.deepEqual(options, { redactSecrets: true });
+			return [{ ns: 'other' }, { ns: 'custom-row', value: defaults, revision: this.revision }];
+		},
+		async mutate(ns, ops, revision) {
+			assert.equal(ns, 'custom-row');
+			assert.deepEqual(ops, [{ op: 'set', path: ['recentMemoryCount'], value: 1 }]);
+			assert.equal(revision, this.revision);
+			if (this.refuse) throw new Error('revision conflict');
+			this.revision++;
+			defaults.recentMemoryCount = ops[0].value;
+			await reload();
+		},
+	};
 	const parent = {
-		fiber: {},
+		fiber: { entry: { options: { id: 'custom-row' } } },
+		effect(fn) { context.after(fn()); },
 		logger: { warn: (text) => warnings.push(text) },
 		inject(names, run) {
 			assert.deepEqual(names, ['settings']);
 			run({
 				effect: (fn) => fn(),
-				settings: {
-					configure(value, owner) {
-						assert.equal(owner, parent.fiber);
-						configure = value;
-					},
-				},
+				settings: editor,
 			});
 		},
 		on(name, fn) {
@@ -3411,6 +3514,34 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 	});
 	const work = complete(2);
 	const signal = await started.promise;
+	const panel = async () => (await route.fetch(new Request(url))).json();
+	const resize = (previous, target = url) => route.fetch(new Request(target, {
+		...openFolder, body: JSON.stringify({ action: 'page-size', count: 1, previous }),
+	}));
+	const old = await panel();
+	defaults.recentMemoryCount = 7;
+	defaults.recentMemoryLimit = 27;
+	await reload();
+	const current = await panel();
+	assert.equal(current.defaultCount, 7);
+	assert.equal(current.recentLimit, 27);
+	assert.notEqual(current.stamp, old.stamp);
+	assert.equal(current.canSetPageSize, true);
+	assert.equal((await resize(7, url.replace('manage=1', 'manage=0'))).status, 403);
+	assert.equal((await resize(5)).status, 409);
+	editor.refuse = true;
+	assert.equal((await resize(7)).status, 409);
+	assert.equal((await panel()).defaultCount, 7);
+	editor.refuse = false;
+	assert.equal((await resize(7)).status, 200);
+	assert.equal((await panel()).defaultCount, 1);
+	assert.equal(defaults.recentMemoryCount, 1);
+	assert.equal(defaults.recentMemoryLimit, 27);
+	assert.equal(changes.length, 1, 'display-only updates do not restart the runtime');
+	defaults.maxBytes = 8192;
+	await reload();
+	assert.equal(changes.length, 1, 'equivalent positive preload budgets do not cancel an active review');
+	assert.ok(!signal.aborted);
 	defaults.autoExtract = false;
 	await reload();
 	assert.ok(signal.aborted);
@@ -3420,15 +3551,15 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 	assert.equal(changes.at(-1).autoExtract, false);
 	defaults.maxBytes = -1;
 	await reload();
-	defaults.maxBytes = 4096;
+	defaults.maxBytes = 0;
 	for (fail of ['sync', 'async']) await reload();
 	assert.equal(warnings.length, 3);
 	assert.doesNotMatch(warnings.join(' '), /sensitive/u);
 	fail = undefined;
 	await reload();
 	assert.equal(changes.length, 3);
-	assert.equal(changes.at(-1).maxBytes, 4096);
-	assert.match(tool.description, /256 formal/u);
+	assert.equal(changes.at(-1).maxBytes, 0);
+	assert.match(tool.description, /loading is disabled/u);
 	assert.deepEqual(await totals(), usage);
 	await reload();
 	assert.equal(changes.length, 3);
@@ -3521,7 +3652,7 @@ test('after a failed preload, opt-outs cannot fall through to an untracked manua
 
 test('the current instruction surface guards edits and proposals even for a detached saved session', async (t) => {
 	const h = await simulate(t);
-	const page = await submit(h);
+	const page = await legacyUpdate(h);
 	const id = page.reviews[0].id;
 	const params = { sessionId: 'inactive', manage: 1 };
 	h.services.sessionQuery = { observeSession: async () => ({ header: { cwd: h.cwd } }) };
@@ -3678,10 +3809,14 @@ test('scratch files honor read-only migration, project lock, portable names, com
 		await assert.rejects(h.execute({ command: 'create', path: p, file_text: 'x' }), /reserved|protected/u);
 	}
 	await assert.rejects(create('secret=not-a-test-password'), /sensitive/u);
-	await assert.rejects(create('范'.repeat(342)), /source-limit/u);
+	const full = '范'.repeat(21845) + '!';
+	await assert.rejects(create(full + '!'), /source-limit/u);
+	await create(full);
+	assert.equal(await h.execute({ command: 'view', path }), full);
+	await h.execute({ command: 'delete', path });
 	await create('\uFEFFalpha\r\nbeta\r\n');
 	await assert.rejects(
-		h.execute({ command: 'insert', path, insert_line: 0, insert_text: 'x'.repeat(1024) }),
+		h.execute({ command: 'insert', path, insert_line: 0, insert_text: 'x'.repeat(65536) }),
 		/source-limit/u
 	);
 	await assert.rejects(
@@ -3778,9 +3913,9 @@ test('manual review uses the start of its source turn even when another session 
 		);
 	});
 	await new Promise((resolve) => setTimeout(resolve, 12));
-	await changeDate(h, 29);
-	const [result] = (await panelData(h)).reviews;
-	assert.equal(result.proposed.text, date(30).text);
+	await changeDate(h, 29, { target_id: await stableId(h, (await panelData(h)).items[0]) });
+	const [result] = (await panelData(h)).items;
+	assert.equal(result.text, date(30).text);
 	assert.equal(result.sessionId, 'later-session');
 	assert.equal(result.alternative, undefined);
 });
@@ -4034,7 +4169,7 @@ test('lost migration history cannot disable the formal library, daily decisions 
 	await writeFile(join(dir, 'MEMORY.md'), '- **验收**: A 客户验收日期为 2026-12-25\n');
 	const ready = await migratedPage(h);
 	assert.equal(ready.migration.archived, 0);
-	await changeDate(h, 29);
+	await oldDraft(h, date(29));
 	await rm(join(dirname(dir), '.memory-state/migration', ready.migration.backup + '.json'));
 	const report = await panelData(h, { reportOffset: 0 });
 	assert.equal(report.migration.historyUnavailable, true);
@@ -4092,6 +4227,20 @@ test('a confirmed owner can open a safe preview detail without retrying or enabl
 	await absent(join(dirname(dir), '.memory-state'));
 });
 
+test('the main card also respects the recent limit during a read-only migration preview', async t => {
+	const h = await simulate(t, { indexFile: 'PREVIOUS.md', recentMemoryLimit: 1 });
+	await legacyLibrary(h);
+	await writeFile(join(h.dshHome, 'backups'), 'temporary test file');
+	const page = await panelData(h, { count: 20 });
+	assert.equal(page.migration.preview, true);
+	assert.equal(page.context.total, 3);
+	assert.equal(page.migration.count, 21);
+	assert.equal(page.total, 1);
+	assert.equal(page.items.length, 1);
+	assert.equal(page.hasMore, false);
+	assert.equal((await panelData(h, { q: '配偶' })).items[0].text, '用户的配偶喜欢紫色。');
+});
+
 for (const scenario of [
 	'accept',
 	'recheck',
@@ -4114,7 +4263,7 @@ for (const scenario of [
 			assert.equal(h.requests.length, 0);
 			return;
 		}
-		await automatic(h, '验收改到 29 日', date(29), [['conflict', 'n0', 'm0']]);
+		await oldDraft(h, date(29), ['交付前运行 npm test。']);
 		const page = await panelData(h);
 		assert.equal(page.reviews[0].state, 'ready');
 		const path = join(await h.memoryDir(), page.items[0].file);
@@ -4164,3 +4313,897 @@ for (const scenario of [
 		assert.equal(after.items[0].text, date(29).text);
 		assert.equal(h.requests.length, count);
 	});
+
+test('oversized index retires the old reminder and never masquerades as an empty library or repairs a pending delete', async t => {
+	const h = await simulate(t, { maxSourceBytes: Number.MAX_SAFE_INTEGER });
+	await changeDate(h, 25);
+	await h.turn({ modelSelection });
+	const first = (await panelData(h)).items[0];
+	const target_id = await stableId(h, first);
+	await h.execute({ command: 'delete', path: first.file });
+	const dir = await h.memoryDir();
+	const statePath = join(dirname(dir), '.memory-state/state.json');
+	const other = join(dirname(dir), 'TEMP_MEMORY/TEMP_MEMORY.md');
+	const existing = await index(h);
+	const original = existing + ' '.repeat(65537 - Buffer.byteLength(existing));
+	const state = await readFile(statePath, 'utf8');
+	await writeFile(join(dir, 'MEMORY.md'), original);
+	await writeFile(other, 'manual\n');
+	const reminder = await h.turn({ modelSelection });
+	assert.match(reminder.text, /Disregard all earlier/u);
+	const page = await panelData(h);
+	assert.deepEqual(page.issues, ['index-limit']);
+	assert.equal(page.reviews.length, 0);
+	assert.equal((await panelData(h, { updates: 1 })).pendingReviewCount, 0);
+	await post(h, 'rebuild', { id: page.version }, 409);
+	await assert.rejects(h.execute({ command: 'view', path: 'MEMORY.md' }), /index-limit/u);
+	await assert.rejects(h.execute({ command: 'search', query: '客户' }), /index-limit/u);
+	assert.match(await h.execute({ command: 'save', key: '验收', text: date(30).text, target_id }),
+		/^Not saved.*64 KiB.*Do not retry/u);
+	assert.match(await changeDate(h, 31), /64 KiB.*Do not retry/u);
+	assert.equal(h.requests.length, 0);
+	assert.equal(await index(h), original);
+	assert.equal(await readFile(other, 'utf8'), 'manual\n');
+	assert.equal(await readFile(statePath, 'utf8'), state);
+	await writeFile(join(dir, 'MEMORY.md'), existing);
+	const repaired = await panelData(h);
+	assert.equal(repaired.reviews[0].op, 'delete');
+	assert.deepEqual(repaired.issues, []);
+	const badge = await panelData(h, { updates: 1 });
+	assert.equal(badge.pendingReviewCount, 1);
+	assert.equal(badge.issue, undefined);
+});
+
+test('a rejected update at the exact index limit still allows reads and leaves no undo backup', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	const first = (await panelData(h)).items[0];
+	const before = await raw(h, first.file);
+	const id = await stableId(h, first);
+	const original = await index(h);
+	const full = original + ' '.repeat(65536 - Buffer.byteLength(original));
+	await writeFile(join(await h.memoryDir(), 'MEMORY.md'), full);
+	await h.turn({ modelSelection });
+	assert.match(await propose(h, first.key, date(29).text + '。', { target_id: id }), /64 KiB.*Do not retry/u);
+	assert.equal(await index(h), full);
+	assert.equal(await raw(h, first.file), before);
+	assert.deepEqual(await backupNames(h), []);
+	const page = await panelData(h);
+	assert.deepEqual(page.issues, ['index-full']);
+	assert.equal(page.items[0].text, first.text);
+	assert.equal(page.context.count, 1);
+	assert.match(await h.execute({ command: 'search', query: '客户' }), /12-25/u);
+});
+
+test('oversized temporary entries and their index remain intact without entering model history', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	const first = (await panelData(h)).items[0];
+	await h.execute({ command: 'delete', path: first.file });
+	const root = dirname(await h.memoryDir());
+	const state = JSON.parse(await readFile(join(root, '.memory-state/state.json'), 'utf8'));
+	const paths = ['TEMP_MEMORY.md', state.pending[0]];
+	for (const path of paths) {
+		const file = join(root, 'TEMP_MEMORY', path);
+		const initial = await readFile(file, 'utf8');
+		const padded = initial + ' '.repeat(65536 - Buffer.byteLength(initial));
+		await writeFile(file, padded + 'x');
+		const blocked = await panelData(h);
+		assert.ok(blocked.issues.includes('queue-invalid'));
+		assert.ok(blocked.issues.includes('source-limit'));
+		assert.deepEqual(blocked.reviews, []);
+		assert.equal((await panelData(h, { updates: 1 })).pendingReviewCount, 0);
+		assert.equal(await readFile(file, 'utf8'), padded + 'x');
+		await writeFile(file, padded);
+		const ok = await panelData(h);
+		assert.deepEqual(ok.issues, []);
+		assert.equal(ok.reviews[0].op, 'delete');
+		await writeFile(file, initial);
+	}
+	assert.equal(h.requests.length, 0);
+});
+
+test('agent guidance and auxiliary prompts request short, self-contained memories within fixed budgets', async (t) => {
+	const h = await simulate(t);
+	const { SYSTEM, MANUAL_SYSTEM } = await import('../lib/review.js');
+	for (const prompt of [h.tool.description, SYSTEM, MANUAL_SYSTEM]) {
+		assert.match(prompt, /concise/iu);
+		assert.match(prompt, /384-byte.*4096-byte.*64 KiB/u);
+	}
+	assert.match(h.tool.guidance.text, /concise/iu);
+	assert.equal(Object.hasOwn(Config.dict, 'maxSourceBytes'), false);
+	assert.equal(Object.hasOwn(Config.dict, 'maxAutoMemoryBytes'), false);
+});
+
+const food = value => ({ type: 'Character', key: '张三口味', text: '张三喜欢吃' + value + '。' });
+const replacementDir = async h => join(await backupDirectory(dirname(await h.memoryDir()), true), 'replacements');
+async function backupNames(h) {
+	const dir = await replacementDir(h);
+	return existsSync(dir) ? (await readdir(dir)).filter(name => !name.startsWith('.')) : [];
+}
+async function awaitCleanup(h, expected = 0) {
+	for (let i = 0; i < 100 && (await backupNames(h)).length !== expected; i++)
+		await new Promise(resolve => setTimeout(resolve, 10));
+	assert.equal((await backupNames(h)).length, expected);
+}
+
+async function correctFood(h) {
+	await automatic(h, '张三喜欢吃鱼。', food('鱼'));
+	const initial = (await panelData(h)).items[0];
+	const before = await raw(h, initial.file);
+	await automatic(h, '我之前记错了，张三其实喜欢吃羊。', food('羊'), [['conflict', 'n0', 'm0']]);
+	const current = await panelData(h);
+	assert.equal(current.items.length, 1);
+	assert.equal(current.items[0].file, initial.file);
+	assert.equal(current.items[0].text, food('羊').text);
+	assert.equal(current.pendingReviewCount, 0);
+	assert.equal(current.undo, undefined);
+	assert.equal(current.replacements.length, 1);
+	const [name, ...other] = await backupNames(h);
+	assert.deepEqual(other, []);
+	const path = join(await replacementDir(h), name);
+	assert.equal(await readFile(path, 'utf8'), before);
+	const status = await panelData(h, { updates: 1 });
+	assert.deepEqual(status.replacements, current.replacements);
+	assert.doesNotMatch(JSON.stringify(status), /\.md|target_id|target_hash|session_id/u);
+	const [entry] = current.replacements;
+	assert.match(entry.id, /^[0-9a-f]{64}$/u);
+	assert.equal(entry.previous, food('鱼').text);
+	assert.equal(entry.current, food('羊').text);
+	return { path, before, item: current.items[0], id: entry.id };
+}
+
+for (const decision of ['undo-replacement', 'approve-replacement', 'next', 'close'])
+	test('a clear preference correction takes effect before owner action and releases its own backup on ' + decision, async t => {
+		const h = await simulate(t);
+		const { id, before, item, path } = await correctFood(h);
+		for (const args of [{ command: 'view', path: item.file }, { command: 'search', query: '张三' }]) {
+			const result = await h.execute(args);
+			assert.match(result, /吃羊/u);
+			assert.doesNotMatch(result, /吃鱼|backup|replacements/u);
+		}
+		for (const params of [{}, { updates: 1 }])
+			assert.equal((await (await h.panel(params)).json()).replacements, undefined);
+		const response = await h.panel({}, { ...openFolder, body: JSON.stringify({ action: 'undo-replacement', id }) });
+		assert.equal(response.status, 403);
+		await post(h, 'undo', { id }, 409);
+		await post(h, 'accept', { id }, 409);
+		await post(h, 'pause', { paused: true });
+		assert.equal((await panelData(h)).replacements[0].id, id);
+		if (decision === 'next') {
+			const reminder = await h.turn({ text: '继续。', modelSelection });
+			assert.match(reminder.text, /吃羊/u);
+			assert.doesNotMatch(reminder.text, /吃鱼|backup|replacements/u);
+		} else if (decision === 'close') await h.dispose();
+		else await post(h, decision, { id });
+		await awaitCleanup(h);
+		await absent(path);
+		if (decision === 'undo-replacement') assert.equal(await raw(h, item.file), before);
+		else assert.match(await raw(h, item.file), /吃羊/u);
+		if (decision === 'close') return;
+		assert.deepEqual((await panelData(h)).replacements, []);
+		for (const action of ['undo-replacement', 'approve-replacement']) await post(h, action, { id }, 409);
+		assert.equal((await panelData(h)).undo, undefined);
+	});
+
+test('a mixed extraction allows independent undo and approval without rolling back later additions', async t => {
+	const h = await simulate(t);
+	await h.execute({ command: 'save', ...food('鱼') });
+	await changeDate(h, 25);
+	await propose(h, '附录', '附件由客户归档。');
+	const original = await panelData(h);
+	const old = original.items.find(i => i.key === '张三口味');
+	const contents = await raw(h, old.file);
+	const added = formal('联系人', '验收排期由行政联络人通知。');
+	const revised = { ...food('羊'), type: 'reference' };
+	h.respond(options => {
+		const { saved } = input(options);
+		const id = key => saved.find(row => row.key === key).id;
+		return reply([revised, date(29), added], [
+			['conflict', 'n0', id(old.key)], ['conflict', 'n1', id('验收')],
+		]);
+	});
+	await h.turn({ modelSelection, text: '更新两条记录，再补充一条。' });
+	await h.complete('收到。');
+	const now = await panelData(h);
+	assert.deepEqual(now.issues, []);
+	assert.equal(now.total, 4);
+	assert.equal(now.replacements.length, 2);
+	assert.equal(now.undo, undefined);
+	assert.equal((await backupNames(h)).length, 2);
+	const [a, b] = now.replacements;
+	await post(h, 'approve-replacement', { id: b.id });
+	await awaitCleanup(h, 1);
+	await post(h, 'pause', { paused: true });
+	await propose(h, '补充', '最终报告需要提供双语版本。');
+	const generic = (await panelData(h)).undo;
+	assert.ok(generic);
+	await post(h, 'undo-replacement', { id: a.id });
+	await post(h, 'undo-replacement', { id: b.id }, 409);
+	await post(h, 'undo', { id: generic.id }, 409);
+	const restored = await panelData(h);
+	assert.equal(restored.total, 5);
+	assert.deepEqual(restored.items.map(i => i.key), ['补充', '联系人', '验收', '附录', '张三口味']);
+	assert.equal(restored.items[2].text, date(29).text);
+	assert.equal(await raw(h, old.file), contents);
+	assert.deepEqual(restored.replacements, []);
+	await absent(join(await h.memoryDir(), now.items.find(i => i.key === old.key).file));
+	await awaitCleanup(h);
+});
+
+test('a replacement belongs to its originating session and cannot overwrite a later owner edit', async t => {
+	const h = await simulate(t);
+	const { id, item } = await correctFood(h);
+	const owner = h.session.id;
+	h.newSession();
+	await h.group(h.cwd, [owner, h.session.id]);
+	assert.deepEqual((await panelData(h, { updates: 1 })).replacements, []);
+	await post(h, 'approve-replacement', { id }, 409);
+	await post(h, 'undo-replacement', { id }, 409);
+	await h.turn({ text: '下一会话。' });
+	assert.equal((await panelData(h, { sessionId: owner })).replacements[0].id, id);
+	await post(h, 'edit', { id: item.id, ...food('虾') });
+	await awaitCleanup(h);
+	assert.deepEqual((await panelData(h, { sessionId: owner })).replacements, []);
+	assert.match(await index(h), /吃虾/u);
+});
+
+test('undo and accept are mutually exclusive across clients', async t => {
+	const h = await simulate(t);
+	const { id } = await correctFood(h);
+	const responses = await Promise.all(['undo-replacement', 'approve-replacement'].map(op => panelAction(h, op, { id })));
+	assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+	assert.equal((await panelData(h)).items[0].text, food(responses[0].ok ? '鱼' : '羊').text);
+	await awaitCleanup(h);
+});
+
+test('a delayed extraction that commits in the next turn gets a full choice window', async t => {
+	const h = await simulate(t);
+	await h.execute({ command: 'save', ...food('鱼') });
+	const ready = Promise.withResolvers();
+	const response = Promise.withResolvers();
+	h.respond(() => { ready.resolve(); return response.promise; });
+	await h.turn({ modelSelection, text: '之前记错了，张三喜欢吃羊。' });
+	const work = h.complete('收到。');
+	await ready.promise;
+	await h.turn({ modelSelection, text: '继续。' });
+	response.resolve(reply([food('羊')], [['conflict', 'n0', 'm0']]));
+	await work;
+	const entry = (await panelData(h)).replacements[0];
+	assert.ok(entry);
+	assert.equal(h.emit('turn/start', { turn: 10 }), undefined, 'turn/start must not wait for cleanup');
+	assert.equal((await panelData(h)).replacements.length, 1);
+	assert.equal(h.emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] }, 'append'), undefined);
+	assert.equal((await panelData(h, { updates: 1 })).replacements.length, 0);
+	await awaitCleanup(h);
+	assert.match(await index(h), /吃羊/u);
+});
+
+test('a delayed first-turn extraction cannot replace a fact first saved by a newer turn', async t => {
+	const h = await simulate(t);
+	const started = Promise.withResolvers();
+	const replyLater = Promise.withResolvers();
+	h.respond(() => { started.resolve(); return replyLater.promise; });
+	await h.turn({ modelSelection, text: '张三喜欢吃鱼。' });
+	const earlier = h.complete('明白了。');
+	await started.promise;
+	await h.turn({ modelSelection, text: '我记错了，请记住张三喜欢吃羊。' });
+	assert.match(await h.execute({ command: 'save', ...food('羊') }), /^Saved/u);
+	const original = await index(h);
+	h.respond(() => reply([food('鱼')], [['conflict', 'n0', 'm0']]));
+	replyLater.resolve(reply([food('鱼')]));
+	await earlier;
+	assert.equal(h.requests.length, 2, 'the changed library was compared again');
+	assert.equal(await index(h), original);
+	assert.deepEqual((await panelData(h)).replacements, []);
+	assert.deepEqual(await backupNames(h), []);
+});
+
+test('an empty or rejected turn is not acceptance of a correction', async t => {
+	const h = await simulate(t);
+	const { id } = await correctFood(h);
+	await h.turn({ empty: true });
+	await h.turn({ reject: true });
+	assert.equal((await panelData(h)).replacements[0].id, id);
+	await awaitCleanup(h, 1);
+	await h.turn({ text: '继续。' });
+	await awaitCleanup(h);
+	assert.deepEqual((await panelData(h)).replacements, []);
+});
+
+test('turn acceptance works without a pre-step hook and ignores replayed reminders', async t => {
+	const h = await simulate(t, { maxBytes: 0 });
+	assert.equal(h.preStep, undefined);
+	await h.execute({ command: 'save', ...food('鱼') });
+	const first = (await panelData(h)).items[0];
+	const target_id = await stableId(h, first);
+	await h.execute({ command: 'save', ...food('羊'), target_id });
+	h.emit('turn/start', { turn: 3 });
+	const content = [{ type: 'text', text: '继续。' }];
+	h.emit('user/message', { source: { kind: 'project-memory' }, content }, 'append');
+	assert.equal((await panelData(h)).replacements.length, 1);
+	h.emit('user/message', { source: { kind: 'user' }, content }, 'append');
+	await awaitCleanup(h);
+	assert.deepEqual((await panelData(h)).replacements, []);
+	assert.match(await index(h), /吃羊/u);
+});
+
+for (const changed of ['note', 'backup', 'protected link'])
+	test('a replacement undo refuses a changed ' + changed + ' and leaves the bytes intact', async t => {
+		const h = await simulate(t);
+		const { id, item, path } = await correctFood(h);
+		const target = changed === 'backup' ? path : join(await h.memoryDir(), changed === 'note' ? item.file : 'MEMORY.md');
+		const current = await readFile(target, 'utf8');
+		const foreign = changed === 'protected link' ? current.trimEnd() + ' <!-- owner -->\n' : current + 'changed\n';
+		await writeFile(target, foreign);
+		await post(h, 'undo-replacement', { id }, 409);
+		assert.equal(await readFile(target, 'utf8'), foreign);
+		assert.match(await index(h), /吃羊/u);
+		await post(h, 'approve-replacement', { id });
+		assert.deepEqual((await panelData(h)).replacements, []);
+		assert.equal(await readFile(target, 'utf8'), foreign);
+		await h.dispose();
+		if (changed === 'backup') assert.equal(await readFile(target, 'utf8'), foreign);
+	});
+
+test('an unavailable backup cannot turn a claimed replacement into a write', async t => {
+	const h = await simulate(t);
+	await h.execute({ command: 'save', ...food('鱼') });
+	const first = (await panelData(h)).items[0];
+	const before = await raw(h, first.file);
+	const path = await replacementDir(h);
+	await writeFile(path, 'foreign file');
+	const result = await h.execute({ command: 'save', ...food('羊'), target_id: await stableId(h, first) });
+	assert.match(result, /^Not saved.*backed up.*unchanged/u);
+	assert.equal(await raw(h, first.file), before);
+	assert.match(await index(h), /吃鱼/u);
+	assert.equal(await readFile(path, 'utf8'), 'foreign file');
+	assert.deepEqual((await panelData(h)).replacements, []);
+});
+
+test('a detail-only correction exposes its two bodies only on demand to the originating owner', async t => {
+	const h = await simulate(t, { autoExtract: false });
+	await changeDate(h, 25, { detail: '原来仅限试运行。' });
+	const initial = (await panelData(h)).items[0];
+	const target_id = await stableId(h, initial);
+	assert.match(await changeDate(h, 25, { target_id, detail: '已决定扩大范围。' }), /^Updated/u);
+	const status = await panelData(h, { updates: 1 });
+	const [item] = status.replacements;
+	assert.equal(item.detailChanged, true);
+	assert.doesNotMatch(JSON.stringify(status), /试运行|扩大范围/u);
+	const op = { action: 'replacement-detail', id: item.id };
+	assert.equal((await h.panel({}, { ...openFolder, body: JSON.stringify(op) })).status, 403);
+	assert.deepEqual(await post(h, op.action, { id: op.id }), {
+		previous: '原来仅限试运行。', current: '已决定扩大范围。',
+	});
+	assert.equal((await panelData(h)).replacements.length, 1);
+	await post(h, 'approve-replacement', { id: item.id });
+	await post(h, op.action, { id: op.id }, 409);
+	await awaitCleanup(h);
+	assert.match(await raw(h, initial.file), /扩大范围/u);
+});
+
+test('an explicit empty detail clears the old constraint, while omission is a duplicate', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25, { detail: '仅周五可提交。' });
+	const first = (await panelData(h)).items[0];
+	const target_id = await stableId(h, first);
+	const initial = await raw(h, first.file);
+	await h.turn({ text: '取消周五提交的限制。', modelSelection });
+	assert.match(await changeDate(h, 25, { target_id }), /Already recorded/u);
+	assert.equal(await raw(h, first.file), initial);
+	assert.match(await changeDate(h, 25, { target_id, detail: '' }), /^Updated/u);
+	assert.doesNotMatch(await raw(h, first.file), /周五/u);
+	const [{ id }] = (await panelData(h)).replacements;
+	assert.deepEqual(await post(h, 'replacement-detail', { id }), { previous: '仅周五可提交。', current: '' });
+	await post(h, 'undo-replacement', { id });
+	assert.equal(await raw(h, first.file), initial);
+	assert.equal(h.requests.length, 0);
+});
+
+test('a longer restored link must fit the current index and a rejected undo remains available', async t => {
+	const h = await simulate(t, { autoExtract: false });
+	await h.execute({ command: 'save', ...food('红烧鱼') });
+	const first = (await panelData(h)).items[0];
+	const initial = await raw(h, first.file);
+	const target_id = await stableId(h, first);
+	await h.execute({ command: 'save', ...food('羊'), target_id });
+	const [{ id }] = (await panelData(h)).replacements;
+	const path = join(await h.memoryDir(), 'MEMORY.md');
+	const current = await index(h);
+	const filled = current + ' '.repeat(65536 - Buffer.byteLength(current));
+	await writeFile(path, filled);
+	assert.equal((await post(h, 'undo-replacement', { id }, 409)).error, 'index-full');
+	assert.equal(await index(h), filled);
+	assert.equal((await panelData(h)).items[0].text, food('羊').text);
+	await awaitCleanup(h, 1);
+	await writeFile(path, current);
+	await post(h, 'undo-replacement', { id });
+	assert.equal(await raw(h, first.file), initial);
+	await awaitCleanup(h);
+});
+
+test('two ordered tool corrections in one turn leave only the final change reversible', async t => {
+	const h = await simulate(t);
+	await changeDate(h, 25);
+	const first = (await panelData(h)).items[0];
+	const target_id = await stableId(h, first);
+	await h.turn({ text: '更正验收时间。', modelSelection });
+	assert.match(await changeDate(h, 29, { target_id }), /^Updated/u);
+	const once = await raw(h, first.file);
+	const old = (await panelData(h)).replacements[0].id;
+	assert.match(await changeDate(h, 30, { target_id }), /^Updated/u);
+	await awaitCleanup(h, 1);
+	const page = await panelData(h);
+	assert.equal(page.items[0].text, date(30).text);
+	assert.equal(page.replacements.length, 1);
+	await post(h, 'undo-replacement', { id: old }, 409);
+	await post(h, 'undo-replacement', { id: page.replacements[0].id });
+	assert.equal(await raw(h, first.file), once);
+	await awaitCleanup(h);
+});
+
+test('local-only explicit character corrections respect related rules without blocking on unrelated ones', async t => {
+	const h = await simulate(t, { autoExtract: false });
+	await h.execute({ command: 'save', ...food('鱼') });
+	const first = (await panelData(h)).items[0];
+	const target_id = await stableId(h, first);
+	instructions(h, '项目的包管理器使用 pnpm。');
+	await h.turn({ text: '张三其实喜欢吃羊。', modelSelection });
+	assert.match(await h.execute({ command: 'save', ...food('羊'), target_id }), /^Updated/u);
+	instructions(h, '张三口味由当前菜单决定。');
+	await h.turn({ text: '张三喜欢吃虾。', modelSelection });
+	await assert.rejects(h.execute({ command: 'save', ...food('虾'), target_id }), /unchecked/u);
+	assert.match(await index(h), /吃羊/u);
+	assert.equal(h.requests.length, 0);
+});
+
+for (const relation of ['duplicate', 'conflict'])
+	test('an explicit target cannot overwrite a sibling semantic ' + relation, async t => {
+		const h = await simulate(t);
+		await changeDate(h, 25);
+		await propose(h, '交接', '交接在下个月进行。');
+		const page = await panelData(h);
+		const target_id = await stableId(h, page.items[1]);
+		const before = await index(h);
+		await h.turn({ text: '交接改在下周。', modelSelection });
+		h.respond(() => review([[relation, 'n0', 'm1']]));
+		assert.match(await propose(h, '验收', '交接在下周进行。', { target_id }), /^Not saved/u);
+		assert.equal(h.requests.length, 1);
+		assert.equal(input(h.requests[0]).saved.length, 2);
+		assert.equal(await index(h), before);
+		assert.deepEqual(await backupNames(h), []);
+	});
+
+/** The real 0.3 and 0.4 registries expose Workspace.id. Newer hosts
+ * also keep the active directories in a separate environment table. */
+async function workspacePair(host) {
+	const path = await realpath(host.cwd);
+	const first = { id: 'alpha', title: '研发 / 应用', sessionIds: [host.session.id, 'history'], path };
+	const second = { id: 'beta', title: first.title, sessionIds: [], path };
+	const rows = [first, second], envs = new Map();
+	const select = (ws, ...paths) => {
+		const id = 'environment-' + envs.size;
+		envs.set(id, { id, resources: paths.map(path => ({ kind: 'dir', path })) });
+		delete ws.path;
+		ws.defaultEnvironmentId = id;
+	};
+	function move(ws) {
+		for (const row of rows) row.sessionIds = row.sessionIds.filter(id => id !== host.session.id);
+		ws.sessionIds.push(host.session.id);
+	}
+	host.services.profileContext = { name: 'web' };
+	host.services.workspaceRegistry = {
+		list: () => rows,
+		resolveBySession: id => rows.find(row => row.sessionIds.includes(id)),
+		environments: {
+			mainDirectory: id => envs.get(id).resources[0].path,
+			require: id => envs.get(id),
+		},
+	};
+	return { first, second, rows, select, move, path };
+}
+
+test('ID ownership isolates reminders, searches, notes, actions and inactive sessions sharing the exact same directories', async t => {
+	const h = await simulate(t);
+	const { first, second, path, move, select } = await workspacePair(h);
+	await h.cd('docs');
+	const docs = await realpath(h.cwd);
+	for (const ws of [first, second]) select(ws, path, docs);
+	const preview = await h.turn({ modelSelection });
+	const initial = await panelData(h);
+	assert.equal(preview.source.count, 0);
+	assert.equal(initial.total, 0);
+	assert.equal((await panelData(h, { updates: 1 })).stamp, initial.stamp);
+	move(second);
+	const next = await h.turn({ modelSelection });
+	assert.notEqual(next.source.digest, preview.source.digest);
+	const empty = await panelData(h);
+	assert.notEqual(empty.stamp, initial.stamp);
+	assert.notEqual(empty.version, initial.version);
+	await absent(join(h.dshHome, 'projects'));
+	move(first);
+	await h.turn({ modelSelection });
+	await changeDate(h, 25);
+	await h.execute({ command: 'create', path: 'notes/private.md', file_text: 'first only' });
+	const project = dirname(await h.memoryDir());
+	const one = await panelData(h);
+	assert.equal(one.items[0].text, date(25).text);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+	assert.equal((await panelData(h, { sessionId: 'history' })).items[0].text, date(25).text);
+	move(second);
+	const cleared = await h.turn();
+	assert.equal(cleared.source.count, 0);
+	assert.doesNotMatch(cleared.text, /2026-12-25/u);
+	assert.doesNotMatch(await h.execute({ command: 'search', query: '2026' }), /2026-12-25/u);
+	await assert.rejects(h.execute({ command: 'view', path: 'notes/private.md' }), /does not exist/u);
+	assert.equal((await panelData(h)).total, 0);
+	await automatic(h, date(29).text, date(29));
+	assert.deepEqual(input(h.requests.at(-1)).saved, []);
+	assert.notEqual(dirname(await h.memoryDir()), project);
+	const two = await panelData(h);
+	assert.equal(two.items[0].text, date(29).text);
+	assert.notEqual(two.items[0].id, one.items[0].id);
+	for (const action of ['detail', 'delete', 'edit']) {
+		const error = await post(h, action, { ...date(30), id: one.items[0].id }, 409);
+		assert.doesNotMatch(JSON.stringify(error), /2026-12-25/u);
+	}
+	assert.equal((await panelData(h, { sessionId: 'history' })).items[0].text, date(25).text);
+	move(first);
+	assert.equal((await panelData(h)).items[0].text, date(25).text);
+	await assert.rejects(h.execute({ command: 'view', path: 'notes/private.md' }), /stale/u);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+	assert.match(await h.execute({ command: 'view', path: 'notes/private.md' }), /first only/u);
+	assert.equal((await h.panel({manage:1}, openFolder)).status, 200);
+	assert.deepEqual(h.opened, [join(project, 'memory')]);
+	assert.equal((await readdir(join(h.dshHome, 'projects'))).length, 2);
+});
+
+test('a renamed 0.3 workspace keeps the same 0.4 store, replacement and backup after changing primary and execution directories', async t => {
+	const h = await simulate(t, { autoExtract: false });
+	const { first, second, select, path, move } = await workspacePair(h);
+	await changeDate(h,25);
+	const dir = await h.memoryDir();
+	const target_id = await stableId(h, (await panelData(h)).items[0]);
+	assert.match(await changeDate(h,29,{ target_id }), /^Updated/u);
+	const page = await panelData(h);
+	const id = page.replacements[0].id;
+	const backup = join(await backupDirectory(dirname(dir)), 'replacements');
+	assert.equal((await readdir(backup)).length, 1);
+	await h.cd('new-main');
+	const other = await realpath(h.cwd);
+	first.title = '重命名';
+	select(first, other, path);
+	select(second, other, path);
+	h.emit('environment/change', { id: first.defaultEnvironmentId });
+	h.emit('workspace-root/change', { cwd: other });
+	assert.equal((await panelData(h, { updates: 1 })).replacements[0].id, id);
+	assert.equal((await panelData(h)).version, page.version);
+	assert.equal(await h.memoryDir(), dir);
+	assert.deepEqual((await panelData(h, { sessionId: 'history' })).replacements, []);
+	move(second);
+	assert.deepEqual((await panelData(h, { updates: 1 })).replacements, []);
+	await post(h, 'approve-replacement', { id }, 409);
+	assert.equal((await readdir(backup)).length, 1);
+	move(first);
+	select(first, other);
+	await post(h, 'undo-replacement', { id });
+	assert.equal((await panelData(h)).items[0].text, date(25).text);
+	assert.deepEqual(await readdir(backup), []);
+});
+
+test('same ID survives an environment change during first extraction, different ID with unchanged cwd cancels the result', async t => {
+	for (const mode of ['renamed','moved','signalled']) {
+		const h = await simulate(t);
+		const { first, second, path, move, select } = await workspacePair(h);
+		const entered = Promise.withResolvers(), release = Promise.withResolvers();
+		h.respond(() => { entered.resolve(); return release.promise; });
+		await h.turn({ text: preference.text, modelSelection });
+		const work = h.complete('收到');
+		await entered.promise;
+		try {
+			assert.equal((await panelData(h, { updates: 1 })).pending, true);
+			if (mode === 'renamed') {
+				await h.cd('moved');
+				first.title = '新的标题';
+				select(first, await realpath(h.cwd), path);
+				h.emit('environment/change', { id: first.defaultEnvironmentId });
+				h.emit('working-directory/change', { cwd: h.cwd });
+				assert.ok(!h.requests[0].signal.aborted);
+			} else {
+				move(second);
+				if (mode === 'signalled') {
+					h.emit('environment/change', { id: 'ignored' });
+					assert.ok(h.requests[0].signal.aborted);
+					assert.equal((await panelData(h, { updates: 1 })).pending, false);
+				}
+			}
+		} finally {
+			release.resolve(reply([preference]));
+			await work;
+		}
+		if (mode === 'renamed') {
+			const page = await panelData(h);
+			assert.equal(page.items[0].text, preference.text);
+			assert.match(dirname(await h.memoryDir()), /新的标题--/u);
+		} else {
+			assert.equal((await panelData(h)).total, 0);
+			assert.equal((await panelData(h)).canRetry, false);
+			await absent(join(h.dshHome, 'projects'));
+		}
+	}
+});
+
+test('a new workspace with the same cwd cannot reuse a failed review', async t => {
+	const h = await simulate(t);
+	const { first, second, move } = await workspacePair(h);
+	h.respond(() => 'bad response');
+	await h.turn({ text: preference.text, modelSelection });
+	await h.complete('收到');
+	assert.equal((await panelData(h)).canRetry, true);
+	move(second);
+	assert.equal((await panelData(h)).canRetry, false);
+	await post(h, 'retry', {}, 409);
+	move(first);
+	assert.equal((await panelData(h)).canRetry, false);
+	assert.equal(h.requests.length, 1);
+	await absent(join(h.dshHome, 'projects'));
+});
+
+test('a session reassigned at the transaction boundary cannot edit or return the previous workspace’s detail', async t => {
+	const h = await simulate(t);
+	const { first, second, move } = await workspacePair(h);
+	await changeDate(h, 25, { detail: 'only alpha can read this' });
+	const before = await panelData(h);
+	const dir = dirname(await h.memoryDir());
+	const transactions = join(dir, '.memory-state', 'transactions');
+	const registry = h.services.workspaceRegistry;
+	const list = registry.list;
+	registry.list = () => {
+		if (readdirSync(transactions).some(name => name.startsWith('.dsh-automemory-tmp-'))) move(second);
+		return list();
+	};
+	await post(h, 'edit', { ...date(29), id: before.items[0].id }, 409);
+	registry.list = list;
+	assert.ok(second.sessionIds.includes(h.session.id));
+	await post(h, 'detail', { id: before.items[0].id }, 409);
+	move(first);
+	const detail = await post(h,'detail',{ id: before.items[0].id });
+	assert.equal(detail.detail, 'only alpha can read this');
+	assert.equal((await panelData(h)).items[0].text, date(25).text);
+});
+
+test('0.8 formal files and pending decisions migrate in place without rewriting state, and remain usable', async t => {
+	const h = await simulate(t);
+	const previous = await legacyUpdate(h);
+	const dir = await h.memoryDir(), root = dirname(dir);
+	const identity = join(root, '.project.json');
+	await writeFile(identity, JSON.stringify({ path: await realpath(h.cwd) }));
+	const state = join(root, '.memory-state', 'state.json');
+	const before = await readFile(state);
+	h.newSession();
+	const { first, rows, path, select } = await workspacePair(h);
+	rows.pop();
+	await h.cd('new');
+	select(first, path, await realpath(h.cwd));
+	assert.equal((await panelData(h, { updates: 1 })).pendingReviewCount, 0);
+	assert.equal(JSON.parse(await readFile(identity, 'utf8')).workspaceId, undefined);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+	const current = await panelData(h);
+	assert.equal(await h.memoryDir(), dir);
+	assert.deepEqual(await readFile(state), before);
+	assert.equal(current.pendingReviewCount, 1);
+	assert.equal(current.migration, undefined);
+	assert.notEqual(current.items[0].id, previous.items[0].id);
+	assert.notEqual(current.reviews[0].id, previous.reviews[0].id);
+	await post(h, 'accept', { id: previous.reviews[0].id }, 409);
+	select(first, await realpath(h.cwd));
+	await post(h, 'accept', { id: current.reviews[0].id });
+	assert.match(await index(h), /2026-12-29/u);
+	assert.equal((await panelData(h)).pendingReviewCount, 0);
+	assert.equal((await readdir(join(h.dshHome,'projects'))).length, 1);
+});
+
+test('0.7 ZIP, rollback, re-upgrade and the saved backup path remain usable after changing Workspace identity metadata and main', async t => {
+	for (const priorZip of [true,false]) {
+		const h = await simulate(t, { indexFile: 'PREVIOUS.md' });
+		const original = await legacyLibrary(h);
+		const dir = await h.memoryDir(), root = dirname(dir);
+		if (priorZip) await migratedPage(h);
+		await writeFile(join(root, '.project.json'), JSON.stringify({ path: await realpath(h.cwd) }));
+		const saved = priorZip && await backupDirectory(root);
+		const zip = saved && (await readdir(saved)).find(name => name.endsWith('.zip'));
+		const bytes = saved && await readFile(join(saved, zip));
+		const { first, rows, path, select } = await workspacePair(h);
+		rows.pop();
+		const current = await migratedPage(h);
+		assert.equal(current.total, 3);
+		assert.equal(await h.memoryDir(), dir);
+		const backup = await backupDirectory(root);
+		if (saved) assert.equal(backup, saved);
+		await h.cd('another');
+		first.title = '另外的标题';
+		select(first, await realpath(h.cwd), path);
+		await post(h,'open-backup');
+		assert.equal(h.opened.at(-1), backup);
+		await post(h, 'rollback', { id: current.version });
+		const rolled = await panelData(h);
+		assert.equal(rolled.migration.rolledBack, true);
+		for (const [name, bytes] of Object.entries(original))
+			assert.equal(await readFile(join(dir, name),'utf8'), bytes);
+		select(first, await realpath(h.cwd));
+		await post(h, 'migrate', { id: rolled.migration.id });
+		assert.equal((await migratedPage(h)).total, current.total);
+		assert.equal(await h.memoryDir(), dir);
+		if (saved) assert.deepEqual(await readFile(join(saved, zip)), bytes);
+	}
+});
+
+test('an old library appearing after an empty snapshot still goes through the ZIP gate before a delayed save', async t => {
+	const h = await simulate(t);
+	const { rows, path } = await workspacePair(h);
+	rows.pop();
+	const root = join(h.dshHome, 'projects', encodeProjectSlug(path));
+	const start = Promise.withResolvers(), release = Promise.withResolvers();
+	h.respond(() => { start.resolve(); return release.promise; });
+	await h.turn({ text: preference.text, modelSelection });
+	const pending = h.complete('收到');
+	await start.promise;
+	try {
+		const dir = join(root, 'memory');
+		await mkdir(dir, { recursive: true });
+		await writeFile(join(root, '.project.json'), JSON.stringify({ path }));
+		await writeFile(join(dir,'MEMORY.md'), '- **验收**: ' + date(25).text + '\n');
+	} finally {
+		release.resolve(reply([preference]));
+		await pending;
+	}
+	const page = await migratedPage(h);
+	assert.equal(page.migration.imported, 1);
+	assert.equal(dirname(await h.memoryDir()), root);
+	assert.ok((await readdir(await backupDirectory(root))).some(name => name.endsWith('.zip')));
+	assert.match(await index(h), /2026-12-25/u);
+	assert.equal(h.requests.length, 2);
+	assert.deepEqual(input(h.requests[0]).saved, []);
+	assert.equal(input(h.requests[1]).saved[0].text, date(25).text);
+});
+
+test('preload cannot attach the new owner’s notes to an already started turn with the same cwd', async t => {
+	const h = await simulate(t);
+	const { first, second, move } = await workspacePair(h);
+	move(second);
+	await changeDate(h, 25);
+	move(first);
+	h.emit('turn/start', { turn: 1 });
+	move(second);
+	const messages = [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }];
+	const result = await h.preStep({
+		agent: { session: h.session }, messages, turn: 1, step: 1, modelSelection,
+		signal: new AbortController().signal,
+	}, async () => ({ kind: 'enter', messages }));
+	assert.deepEqual(result.messages, messages);
+	await assert.rejects(h.execute({ command: 'view', path: 'MEMORY.md' }), /stale/u);
+	assert.match((await h.turn()).text, /2026-12-25/u);
+});
+
+test('a warm negative poll sees the first correction immediately after in-place registration', async t => {
+	const h = await simulate(t, { autoExtract: false });
+	await changeDate(h, 25);
+	const target_id = await stableId(h, (await panelData(h)).items[0]);
+	const dir = dirname(await h.memoryDir());
+	await writeFile(join(dir, '.project.json'), JSON.stringify({ path: await realpath(h.cwd) }));
+	h.newSession();
+	const { rows } = await workspacePair(h);
+	rows.pop();
+	const first = await panelData(h, { updates: 1 });
+	assert.deepEqual(first.replacements, []);
+	assert.equal(JSON.parse(await readFile(join(dir, '.project.json'), 'utf8')).workspaceId, undefined);
+	await h.turn();
+	assert.match(await changeDate(h, 30, { target_id }), /^Updated/u);
+	const current = await panelData(h, { updates: 1 });
+	assert.equal(current.replacements.length, 1);
+	assert.notEqual(first.stamp, current.stamp);
+	assert.equal((await panelData(h)).stamp, current.stamp);
+	await post(h, 'undo-replacement', { id: current.replacements[0].id });
+	assert.match(await index(h), /2026-12-25/u);
+});
+
+test('binding an empty store changes the managed panel stamp independently of store revisions', async t => {
+	const h = await simulate(t);
+	const { path, rows } = await workspacePair(h);
+	rows.pop();
+	const dir = join(h.dshHome, 'projects', encodeProjectSlug(path));
+	await mkdir(join(dir, 'memory'), { recursive: true });
+	await writeFile(join(dir, '.project.json'), JSON.stringify({ path }));
+	const empty = await panelData(h, { updates: 1 });
+	const bound = await panelData(h);
+	assert.equal(bound.total, 0);
+	await absent(join(dir, '.memory-state', 'state.json'));
+	const poll = await panelData(h, { updates: 1 });
+	assert.equal(poll.stamp, bound.stamp);
+	assert.notEqual(poll.stamp, empty.stamp);
+	assert.equal(poll.libraryId, empty.libraryId);
+});
+
+test('an unassigned Web message stays excluded if the workspace first appears before the next tool call', async t => {
+	for (const maxBytes of [0, 16384]) {
+		const h = await simulate(t, { maxBytes });
+		const { first, move } = await workspacePair(h);
+		await changeDate(h, 25);
+		first.sessionIds = [];
+		h.emit('turn/start', { turn: 1 });
+		const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'unassigned' }] };
+		h.emit('user/message', user, 'append');
+		move(first);
+		if (maxBytes) {
+			const messages = [user];
+			const result = await h.preStep({
+				agent: { session: h.session }, messages, turn: 1, step: 1, modelSelection,
+				signal: new AbortController().signal,
+			}, async () => ({ kind: 'enter', messages }));
+			assert.deepEqual(result.messages, messages);
+		}
+		await assert.rejects(h.execute({ command: 'save', ...preference }), /stale/u);
+		await assert.rejects(h.execute({ command: 'view', path: 'MEMORY.md' }), /stale/u);
+		assert.equal(h.requests.length, 0);
+		h.emit('turn/start', { turn: 2 });
+		assert.match(await h.execute({ command: 'view', path: 'MEMORY.md' }), /2026-12-25/u);
+		assert.equal((await panelData(h)).total, 1);
+	}
+});
+
+test('failed allocation never pins a proposed directory to later tools in the same turn', async t => {
+	const h = await simulate(t, { maxBytes: 0 });
+	const { first } = await workspacePair(h);
+	h.emit('turn/start', { turn: 1 });
+	const projects = join(h.dshHome, 'projects');
+	const move = fs.rename;
+	let failed = false;
+	const mock = t.mock.method(fs, 'rename', async (from,to) => {
+		if (!failed && dirname(to) === projects) {
+			failed = true;
+			throw Object.assign(Error('busy'), { code: 'EIO' });
+		}
+		return move(from,to);
+	});
+	syncBuiltinESMExports();
+	const note = { command: 'create', path: 'notes/sample.md', file_text: 'independent note' };
+	try {
+		await assert.rejects(h.execute(note), /unavailable/u);
+		assert.ok(failed);
+		assert.deepEqual(await readdir(projects), []);
+		first.title = '更新后的标题';
+		await h.execute({ command: 'view', path: 'MEMORY.md' });
+		await h.execute(note);
+		assert.match(await h.execute({ command: 'view', path: note.path }), /independent note/u);
+		assert.match(await h.memoryDir(), /更新后的标题--/u);
+	} finally {
+		mock.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+test('ambiguous copies and unavailable primary directories or environments return safe ownership errors', async t => {
+	for (const reason of ['copy','offline','missing-env']) {
+		const h = await simulate(t);
+		const { first, rows, path, select } = await workspacePair(h);
+		rows.pop();
+		const dir = join(h.dshHome,'projects', encodeProjectSlug(path));
+		await mkdir(join(dir,'memory'), {recursive:true});
+		await writeFile(join(dir,'.project.json'), JSON.stringify({ path }));
+		if (reason === 'copy') await fs.cp(dir, dir + '-copy', { recursive: true });
+		if (reason === 'offline') select(first, join(h.dshHome,'missing'), path);
+		if (reason === 'missing-env') {
+			select(first, path);
+			h.services.workspaceRegistry.environments.require = () => { throw Error('private host detail'); };
+		}
+		const res = await h.panel({ manage: 1 });
+		assert.equal(res.status, 409, reason);
+		assert.deepEqual(await res.json(), { error: 'migration-owner' });
+		const result = await h.execute({ command: 'save', ...preference });
+		assert.match(result, /^Not saved\. Workspace ownership/u);
+		assert.doesNotMatch(result, /unconfirmed|private host detail/u);
+		assert.deepEqual(await readdir(join(dir,'memory')), []);
+		assert.deepEqual(h.requests, []);
+	}
+});

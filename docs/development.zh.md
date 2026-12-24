@@ -11,13 +11,15 @@ npm test
 npm run check:pack
 ```
 
-`check:pack` 对照两个入口的模块依赖、独立搜索线程、语言文件和公开文档验证 npm 实际清单。`fixtures/v07/` 仅供旧格式和兼容性回归使用，不进入安装包。
+`check:pack` 对照两个入口的模块依赖、独立搜索线程、语言文件和公开文档验证 npm 实际清单。`fixtures/v07/` 和 `fixtures/v08/` 仅供旧格式和兼容性回归使用，不进入安装包。
 
 CI 在 Windows 和 Ubuntu 执行测试与打包检查。文件系统测试会使用临时目录、符号链接和并发写入。要在已装好 DSH 同版本依赖的隔离副本中核对真实接口，可设置环境变量 `DSH_TEST_REAL_PEERS=1`，再运行 `node --test test/plugin.test.mjs`。
 
-`lib/workspace.js` 统一解析工作区。Web 按宿主 `workspaceRegistry.list()` 中的 `sessionIds` 找到会话所属分组，使用分组的 `path`。无工作区列表的命令行使用宿主明确提供的本地目录。验证时让父目录、子目录和相邻目录共用一个仓库，覆盖执行目录与分组路径分离、同路径多会话、历史面板、首条写入前切换和不同工作区的旧库回退。预加载最多等待 1.5 秒，超时的迟到结果不得启动抽取或替换后续快照。
+`lib/workspace.js` 依据 `workspaceRegistry.list()` 的 `sessionIds` 和可用时的 `resolveBySession` 核对会话唯一归属。Web 用工作区的 `id` 生成逻辑键。0.3 从 `path` 读取主目录，0.4 通过 `defaultEnvironmentId` 查询 `environments`。没有注册服务的命令行使用经过核实的本地目录。预加载最多等 1.5 秒。迟到的读取不能发起提取或覆盖下一轮快照。
 
-用独立的临时 `DSH_HOME` 和合成项目做升级、回退与崩溃恢复测试。核对第 256 和 257 条、3,000 条中文索引、跨会话的 10 个待确认位置及失效按钮。界面需覆盖窄窗、折叠、暂停、离线、版本检查、统计、设置和撤销。模拟模型的判定用于验证程序行为，真实模型的误记和漏记率应另测。
+`lib/identity.js` 校验项目描述文件和可移植目录名。`lib/workspace-store.js` 按完整 ID 查库。旧路径与主目录双向唯一时，按 `projects`、项目目录的顺序加锁，复核后原子登记。状态轮询和项目锁内复验不分配目录。用 `node --test test/workspace.test.mjs test/workspace-store.test.mjs test/plugin.test.mjs` 覆盖同名同目录隔离、改主目录、旧库认领、会话中途换组、旧 ZIP 回退和并发建库。
+
+用独立的临时 `DSH_HOME` 和合成项目验证 65,536 和 65,537 字节的文件边界、第 256 和 257 条预加载、大库分批比较、逐条撤销、默认同意、会话隔离、旧提案和崩溃恢复。在窄窗和宽窗检查分页、配置同步、只读配置和非阻塞提示。模拟模型只验证程序行为，真实模型的误记和漏记率应另测。
 
 运行 `node --test test/upgrade.test.mjs` 可专测旧库升级、原件 ZIP 回读、跨进程抢锁、空间不足和强制中断恢复。测试只使用临时目录。覆盖静默完成、受限重试、旧版复合提案退出、原包损坏、回退前新版 ZIP 的写入失败与崩溃后双包复核。解压互操作检查在 macOS 调用 `ditto`，Windows 调用 PowerShell `Expand-Archive`，Linux 调用 Python 3 的 `zipfile`。运行插件本身只需要 Node 内置的文件和 ZIP 编码相关能力。
 
@@ -25,7 +27,7 @@ CI 在 Windows 和 Ubuntu 执行测试与打包检查。文件系统测试会使
 
 ### 单独评估语义识别
 
-`node scripts/evaluate-memory.mjs tmp/semantic` 会在本地生成 30 组中文问答、3,000 条长索引和独立的预期结果。脚本不会联网。分别将 `cases.txt` 和 `long.txt` 作为两个独立的无工具请求，仅将含 `response` 字符串的 JSON 结果保存为 `cases.json` 和 `long.json`。用 `node scripts/evaluate-memory.mjs tmp/semantic --score` 核对输入并记录漏记、误记和冲突统计。批量合成样本不能代表某个项目的实际识别率。
+`node scripts/evaluate-memory.mjs tmp/semantic` 会在本地生成 33 组中文问答、3,000 条内存中的模拟记录和独立的预期结果。脚本不会联网。分别将 `cases.txt` 和 `long.txt` 作为两个独立的无工具请求，仅将含 `response` 字符串的 JSON 结果保存为 `cases.json` 和 `long.json`。用 `node scripts/evaluate-memory.mjs tmp/semantic --score` 核对输入并记录漏记、误记和冲突统计。批量合成样本不能代表某个项目的实际识别率。
 
 ## 文档和发布
 
