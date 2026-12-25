@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeRecord, encodeRecord, record } from '../lib/records.js';
@@ -226,8 +226,18 @@ for (const [file, value, old] of [['package.json', '{"packageManager":"pnpm@9.1.
 		await writeFile(path, value + '\n');
 		await assert.rejects(second.evidence.verify());
 		await rm(path);
-		await symlink(join(root, 'outside'), path);
-		assert.equal((await run(claim, yes, { root, prior, at: at + 43200000 })).calls.length, 0);
+		const outside = join(await directory(t), file);
+		await writeFile(outside, value);
+		try {
+			await symlink(outside, path);
+		} catch (error) {
+			// Windows without symlink privileges can still link the same valid evidence file.
+			if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+			await link(outside, path);
+		}
+		const linked = await run(claim, yes, { root, prior, at: at + 43200000 });
+		assert.equal(linked.calls.length, 0);
+		assert.equal(linked.observations[file], undefined);
 	});
 
 test('reject malformed output, duplicate escaped keys, invented evidence, paths and unexpected prose', async () => {
