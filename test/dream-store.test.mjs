@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -19,6 +19,14 @@ const duplicate = book => [{ retire: book.items[1], survivor: book.items[0], rel
 const publish = (f, book, args) => publishDream(f.loc, book, duplicate(book), { ...options(), ...args });
 const restore = (f, id, now) => withProject(f.loc, signal, async () => restoreDream(f.loc, await read(f), id, [], signal, noop, now));
 const file = (f, item) => join(f.loc.memoryDir, item.path);
+
+// A busy filesystem can consume the whole 50 ms before a test reaches its
+// intended commit boundary. Hold only this clock still in storage tests.
+// The deadline test below and the host integration tests use the real clock.
+beforeEach(t => {
+	const timeout = AbortSignal.timeout;
+	t.mock.method(AbortSignal, 'timeout', ms => ms === 50 ? new AbortController().signal : timeout(ms));
+});
 
 test('a duplicate has a verifiable archive, no deletion fingerprint, one restore and an exact post-state digest', async t => {
 	const f = await fixture(t);
@@ -67,7 +75,10 @@ test('read-only digest sees the 257th same-length edit, ignores mtimes and never
 test('a new task before publication cancels every group and one after publication cannot split the commit', async t => {
 	const f = await fixture(t), book = await snapshot(f.loc);
 	const cancel = new AbortController();
-	await assert.rejects(publish(f, book, { signal: cancel.signal, verify: locked => { if (locked) cancel.abort(); } }));
+	await assert.rejects(publish(f, book, { signal: cancel.signal, verify: locked => { if (locked) cancel.abort(); } }),
+		{ name: 'AbortError' });
+	assert.ok(cancel.signal.aborted);
+	await assert.rejects(readFile(join(f.root, INTENT)), { code: 'ENOENT' });
 	assert.equal((await snapshot(f.loc)).signature, book.signature);
 	const late = new AbortController();
 	await publish(f, book, { signal: late.signal, onPublished: () => late.abort() });
@@ -246,9 +257,12 @@ test('an exception exactly after intent publication never reclaims the original 
 });
 
 test('a slow final prepublication check abandons the edit without a partial intent', async t => {
+	t.mock.restoreAll();
+	const timeout = t.mock.method(AbortSignal, 'timeout');
 	const f = await fixture(t), book = await snapshot(f.loc);
 	await assert.rejects(publish(f, book, { verify: locked => locked && new Promise(resolve => setTimeout(resolve, 95)) }),
 		{ name: 'TimeoutError' });
+	assert.ok(timeout.mock.calls.some(call => call.arguments[0] === 50 && call.result.aborted));
 	await assert.rejects(readFile(join(f.root, INTENT)), { code: 'ENOENT' });
 	assert.equal((await snapshot(f.loc)).signature, book.signature);
 });
