@@ -2,13 +2,13 @@
 
 [Back to the overview](../README.en.md) · [中文](installation.zh.md) · [Configuration](configuration.md)
 
-**0.9.0** requires Node.js 24 or later and supports DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`, including multi-directory workspaces in 0.4. Install it in the profile you actually use.
+**0.9.1** requires Node.js 24 or later and supports DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`, including multi-directory workspaces in 0.4. Install it in the profile you actually use.
 
-> **0.8.0 has been withdrawn.** If you installed 0.8.0 from npm, check for updates in the DSH plugin manager and upgrade directly to [0.9.0](CHANGELOG.md#090--2026-12-25). Keep your library and migration backups. Avoid writing to a migrated library with 0.7.0.
+> **0.8.0 has been withdrawn.** If you installed 0.8.0 from npm, check for updates in the DSH plugin manager and upgrade directly to [0.9.1](CHANGELOG.md#091--2026-12-25). Keep your library and migration backups. Avoid writing to a migrated library with 0.7.0.
 
 ## Install from npm
 
-In **Plugins → Add plugin**, select npm, enter `dsh-project-automemory` and check that the version is 0.9.0 or later. For the CLI, replace `<profile>` with your profile name.
+In **Plugins → Add plugin**, select npm, enter `dsh-project-automemory` and check that the version is 0.9.1 or later. For the CLI, replace `<profile>` with your profile name.
 
 ```bash
 dsh plugin --profile <profile> add dsh-project-automemory
@@ -18,10 +18,10 @@ You can also ask the assistant to call `plugin_manager` with `install_bundle` an
 
 ## Install from Git
 
-Choose Git in the plugin installer and enter `https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.9.0`, or use the CLI to install the same tag.
+Choose Git in the plugin installer and enter `https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.9.1`, or use the CLI to install the same tag.
 
 ```bash
-dsh plugin --profile <profile> add "https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.9.0"
+dsh plugin --profile <profile> add "https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.9.1"
 ```
 
 You can also pass the full Git URL to `plugin_manager` as the target. To see available npm releases in DSH, [install from npm](installation.md#install-from-npm).
@@ -40,7 +40,7 @@ Reinstall the folder after editing the source. New conversations can use the plu
 
 **Check idle cleanup settings.** [AutoDream](configuration.md#autodream) is on by default in Web profiles. It may send saved notes from different sessions in the same workspace and applicable rules or declarations to the cleanup model. This can use extra tokens. To keep extraction on and stop cleanup, turn off **Organize memory when idle** under **Configuration → AutoDream** and save. An existing `autoDream: false` is preserved.
 
-**Before upgrading to 0.9.0**, back up any existing memory files larger than 64 KiB. This applies to each topic and the shared `MEMORY.md` index. An oversized index pauses normal reads and writes. The plugin leaves the original intact. Shorten it only after making a copy, and keep each complete Markdown link together. Migration also pauses if the new index would exceed 64 KiB. An owner-requested rollback restores verified originals byte for byte. Shorten any oversized originals before migrating again.
+**Before upgrading to 0.9.1**, back up any existing memory files larger than 64 KiB. This applies to each topic and the shared `MEMORY.md` index. An oversized index pauses normal reads and writes. The plugin leaves the original intact. Shorten it only after making a copy, and keep each complete Markdown link together. Migration also pauses if the new index would exceed 64 KiB. An owner-requested rollback restores verified originals byte for byte. Shorten any oversized originals before migrating again.
 
 **To update the plugin**, finish any active turns and close other DSH processes using the old plugin. Update all profiles that write to the same library. Quit DSH completely, including the system tray app if present, then restart and check the loaded version in the plugin manager.
 

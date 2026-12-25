@@ -2,10 +2,15 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
-## 0.9.1 — Unreleased
+## 0.9.1 — 2026-12-25
 
-- Fixed stale styles in **Recent memories** after updating the plugin in an open DSH window. Upgrades from 0.7.0 could show entire paragraphs in collapsed rows. Previews now show at most two lines. Expand a row to read its full description. Note contents and topic names stay unchanged.
-- Fixed a migration issue where `user` in the DSH event name `user/message` could make a technical note appear under **Character**. Notes about the event alone now go under **Project**. Separate mentions of people, experience and reference links still follow the existing classification rules. Previously migrated notes keep their categories and file locations.
+**Seeing full paragraphs in Recent memories after upgrading from 0.7.0 to 0.9.0?** Update directly to 0.9.1. Existing notes return to two-line previews as soon as the new interface loads. You can keep your library and index as they are.
+
+- **Fixed sidebar previews after a live update.** An open DSH window could reuse an old stylesheet, leaving long descriptions visible in collapsed rows. The plugin now refreshes changed styles and shares identical styles across panels. Expand a row to read its full description, then collapse it to see at most two lines. The original text, language and hyphenated topic names stay unchanged.
+- **Fixed migration of DSH event names.** Technical notes about `user/message` alone go under **Project**. The word `user` inside the event name no longer triggers **Character**. Separate mentions of people, experience and reference links still follow their existing rules. The update preserves classifications and file locations for previously saved notes.
+- **Improved Windows test compatibility.** On systems without symbolic link privileges, the tests can use directory junctions and hard links to check that AutoDream rejects linked files and drops stale observations. Runtime permissions and safeguards stay the same.
+
+[Install or upgrade](installation.md#update-and-migrate) · [View and edit notes](memory.md#session-panel)
 
 ## 0.9.0 — 2026-12-25
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-automemory",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Workspace memory for DeepSeek Harness with reversible corrections, AutoDream idle cleanup and token usage by workspace.",
   "type": "module",
   "scripts": {

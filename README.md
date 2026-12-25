@@ -11,13 +11,13 @@
 - **管理项目资料**　卡片默认列出最近 10 条，仍可搜索全部正式记忆。最近条数可配置，每页条数与设置页同步。每个记忆文件（含 `MEMORY.md`）固定上限 64 KiB。
 - **空闲整理与用量统计**　Web 端默认启用 [AutoDream](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/configuration.zh.md#autodream)。工作区空闲时整理有变化的记忆，新任务开始时停止。归档原件可在 30 天内按组恢复。配置页可按工作区、时段和用途查看插件用量。
 
-> **从 0.7.0 升级**　可直接升级到 0.9.0，原记忆会在本机自动备份并迁移。如果以前在同一仓库的多个子目录共用记忆，请打开原来的父工作区查看旧记录。[升级与找回原件](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.zh.md#更新和迁移)
+> **从 0.7.0 升级**　可直接升级到 0.9.1，原记忆会在本机自动备份并迁移。如果以前在同一仓库的多个子目录共用记忆，请打开原来的父工作区查看旧记录。[升级与找回原件](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.zh.md#更新和迁移)
 
 ## 安装
 
-> **已安装 0.8.0 的用户请升级到 [0.9.0](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.zh.md#090--2026-12-25)。** 0.8.0 因记忆检查失败后可能反复调用模型而撤回。请保留迁移备份，避免用 0.7.0 写入已迁移的记忆库。
+> **已安装 0.8.0 的用户请升级到 [0.9.1](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.zh.md#091--2026-12-25)。** 0.8.0 因记忆检查失败后可能反复调用模型而撤回。请保留迁移备份，避免用 0.7.0 写入已迁移的记忆库。
 
-**0.9.0** 支持 Node.js 24+ 和 DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`。升级时保留原来的 `DSH_HOME`，归属明确的旧库会自动在原位置沿用。多目录工作区内的所有目录共用一个库。
+**0.9.1** 支持 Node.js 24+ 和 DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`。升级时保留原来的 `DSH_HOME`，归属明确的旧库会自动在原位置沿用。多目录工作区内的所有目录共用一个库。
 
 在 DSH 的 **插件 → 添加插件** 中选择 npm，输入以下包名，安装到当前配置。
 
