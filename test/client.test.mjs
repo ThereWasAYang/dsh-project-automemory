@@ -487,7 +487,14 @@ async function mountedClient(context, fetch, primitives, catalog = async () => (
 		fetch, AbortController, TextDecoder, document: target, window: target, localStorage:extras.storage,navigator,
 		setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
 		clearTimeout: fn => timers.delete(fn),
-	}, primitives, { remote: { models: { catalog }, $on: on, pluginManager:extras.api }, on, get:extras.get });
+	}, primitives, {
+		remote: {
+			models: { catalog }, $on: on,
+			// Cordis rejects direct access to namespaces outside the client's inject list.
+			get pluginManager() { throw Error('cannot get property "remote.pluginManager" without inject'); },
+		},
+		on, get: extras.get,
+	});
 	return {
 		slots, dictionaries, subscriptions, navigator,
 		async emit(name){for(const fn of listeners.get(name)??[])fn();await settle();},
@@ -1318,10 +1325,12 @@ async function versionPanel(t, options = {}) {
 		updateBundle: () => assert.fail('must not update automatically'),
 	};
 	const extras = {
-		api,
 		online: options.online ?? true,
 		storage: { getItem: (key) => storage.get(key) ?? null, setItem: (k, v) => storage.set(k, v) },
-		get: (name) => (name === 'pluginNavigation' ? { openBundle: (pkg) => calls.push(pkg) } : undefined),
+		get(name) {
+			if (name === 'remote.pluginManager' && !options.unavailable) return api;
+			if (name === 'pluginNavigation') return { openBundle: pkg => calls.push(pkg) };
+		},
 	};
 	const ui = await mountedClient(
 		t,
@@ -1389,11 +1398,13 @@ test('stable upgrades use numeric ordering and are acknowledged only by the owne
 	assert.equal(dismissed.show(), null);
 });
 
-test('coming online and a retry after a failed registry query do not wait a day', async (t) => {
-	for (const options of [{ online: false }, { error: true }]) {
+test('version checks recover when the optional manager, network or registry becomes available', async (t) => {
+	for (const options of [{ unavailable: true }, { online: false }, { error: true }]) {
 		const panel = await versionPanel(t, options);
 		assert.equal(panel.show(), null);
 		assert.equal(panel.storage.size, 0);
+		if (options.unavailable) assert.deepEqual(panel.calls, []);
+		options.unavailable = false;
 		options.error = false;
 		panel.ui.navigator.onLine = true;
 		await panel.ui.emit('online');
