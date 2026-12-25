@@ -2,14 +2,49 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
-## 0.9.0 — Unreleased
+## 0.9.0 — 2026-12-25
 
-- [AutoDream](configuration.md#autodream) is on by default for new Web installations and upgraded profiles without an `autoDream` setting. Explicit opt-outs are preserved. Organize changed memories when idle or from Dream history. Configure a separate model, inspect progress, stop automatically on new work and restore archived originals for 30 days.
-- Compare automatic memory and Dream calls per workspace over rolling 1-hour, 24-hour, 7-day and 30-day windows.
-- Keep one library per DSH workspace across title and directory changes. Support DSH 0.3 and 0.4, including multi-directory environments. Match unambiguous legacy libraries in place and preserve existing backups.
-- Browse the latest 10 memories by default. Set the total separately from the page size, which now stays in sync between the Session panel and configuration.
-- Every memory file, including the index, has a fixed 64 KiB limit. The prompts ask for concise notes.
-- Clear corrections take effect after backup. Undo or accept each change beside the composer. Sending the next turn or closing the host accepts it. Existing proposals and deletion requests retain their original review controls.
+**All directories in one DSH workspace now share a memory library.** Clear corrections take effect immediately and can be undone. While a workspace is idle, AutoDream checks saved notes. You can inspect each change, restore originals by group and compare model usage across workspaces.
+
+> **Before upgrading**　Web profiles enable **Organize memory when idle** by default. This can send saved notes from other sessions in the same workspace, applicable instructions and selected project declarations to the chosen model. Additional charges may apply. To keep extraction on and disable cleanup, open **Plugins → Installed → Project memory → Configuration → AutoDream**, turn off **Organize memory when idle** and save. An explicit `autoDream: false` is preserved.
+
+### When AutoDream runs
+
+The running Web host schedules checks separately for each workspace. After an eligible main task completes, all three conditions must hold.
+
+| Condition | How it works |
+| --- | --- |
+| Idle for 10 minutes | Time starts when the last activity ends, including other sessions, queued input, approvals, subagents, jobs and memory writes |
+| At least 12 hours since the previous run ended | Manual and automatic runs count, including failures, interruptions and runs with no edits. Both waiting periods can overlap |
+| Saved memory changed | A nonempty library qualifies on first use. Later checks compare the index and note contents with the last successful result. Timestamps, code, `AGENTS.md`, pending proposals and usage logs alone do not qualify |
+
+If the previous run ended at 10:00 and extraction finished at 21:55, the earliest automatic run is **22:05**, provided memory changed. Leaving the workspace idle overnight does not repeat the run. An unchanged check makes no model calls, adds no history and leaves the interval intact.
+
+- **Manual cleanup.** Open **Session panel → Project memory → Dream history → ··· → Organize this workspace now**. This skips the wait times and the change check. Cleanup must still be enabled. A busy workspace shows the reason and queues nothing. Finishing a manual run restarts the automatic interval.
+- **Progress and interruptions.** The sidebar footer shows the workspace name and `dreaming`, or a moon icon when collapsed. The matching button in the workspace's chat footer shows the stage, calls and reported usage. Reading history, switching pages and typing drafts do not interrupt cleanup. Sending a message, starting work or writing memory invalidates pending changes. Dispatched requests still count toward usage.
+
+### What can change and how to restore it
+
+- **Duplicates and corrections.** Two identical eligible copies in the same scope can be deduplicated locally. A difference in sentence-ending periods, extra detail in one copy or an explicit correction requires further review. Different locations, actions or negations in the note text rule out deduplication. The plugin retains an existing note without rewriting its contents. A later timestamp, old age or infrequent use alone cannot remove a note.
+- **Expired instructions and conflicts.** A temporary action needs an explicit date and time zone and must have ended at least 24 hours ago. Rule checks require a verifiable mandatory instruction in the root `AGENTS.md` adopted by DSH. Project checks use only the package manager in `package.json`, a single version in `.python-version` or the `go` directive in `go.mod`. Two readings at least 12 hours apart must agree. These rule and declaration checks require a single verified local workspace root.
+- **Safeguards.** Confirmed, detectably edited, restored, untraceable and pending versions are protected, as are targets still eligible for undo. Except for exact local duplicates, a proposed retirement needs a second independent check with reordered material. Any doubt keeps the note. Invalid replies, intervening changes or failed backup verification prevent the batch from being applied. [What Dream checks](extraction.md#autodream)
+- **Restoration by group.** Archived notes leave preload and search. Open [Dream history](memory.md#dream-history) to compare the original, retained note, evidence and expiry. Restore one group within 30 days without rolling back other changes. The restored version is protected. Restoration works with cleanup disabled. Deletion of a related note, a changed survivor, an occupied path or failed integrity checks can prevent restoration.
+
+### Models, costs and usage
+
+- **Model selection.** Dream follows automatic memory by default. In session mode, automatic runs use the latest eligible main task's model. Manual runs use the initiating session's model. **Use a dedicated Dream model** lists only saved DSH provider and model pairs. An unavailable pair pauses cleanup without rerouting. Turning off extraction or preloading also pauses cleanup. Restoring defaults enables cleanup and clears dedicated model selections.
+- **Reasoning effort.** Extraction, save checks and Dream ignore temporary chat overrides. The plugin tries supported levels in the order `none`, `minimal`, `low`, then the first declared level. If none are listed the provider decides. [Model settings](configuration.md#reasoning-effort)
+- **Limits.** Each run checks up to three groups in at most six sequential calls and lasts up to 180 seconds. Estimated input and reserved output share a 24,000-token limit. All workspaces for the same owner share a limit of 12 automatic runs requiring a model in a rolling 24-hour period. Manual runs are outside that shared limit. Their tokens still count.
+- **Usage page.** In **Plugin configuration → Usage**, choose the last hour, 24 hours, seven days or 30 days. Filter by the whole plugin, automatic memory or Dream. Compare workspaces and select a name for its trend. Unassigned calls appear separately. Opening usage from progress or history starts with Dream in that workspace.
+- **Accounting.** Totals start with this version, use request start times and persist across restarts. Input already includes cache reads and writes. Output includes reasoning. Main chat, preload and local search are excluded. Batches, supplements, retries and second checks count separately. The page identifies total-only, partial and missing reports. The session card's extraction counter overlaps these totals and should not be added to them. [Usage details](configuration.md#usage)
+
+### Workspaces, corrections and upgrades
+
+- **One library per workspace.** Requires Node.js 24+ and DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`. Web profiles use the full workspace ID. Renaming a workspace, adding or removing folders or changing its main directory preserves its library. Two workspaces remain separate even with identical names and paths. Standalone CLI path libraries stay separate.
+- **Clear corrections take effect after backup.** If you move a customer's first acceptance date from the 25th to the 29th, the 29th applies immediately. Choose **Undo** or **Accept** beside the composer. The next turn in that session or closing the host accepts the change. This window is separate from the 30-day Dream recovery period. An ambiguous target keeps its original value. Deletion still requires approval. Existing review proposals remain available. [Notices and undo](memory.md#notices-and-undo)
+- **Recent notes.** The card defaults to 10 results, five per page. Configure `recentMemoryLimit` and `recentMemoryCount` separately. The card and configuration page share the page size. Display limits leave the full library searchable.
+- **File limits.** Each `MEMORY.md` index, topic file, pending note and handwritten draft is limited to 64 KiB. Legacy `maxSourceBytes` and `maxAutoMemoryBytes` settings no longer change this limit. Oversized originals remain intact. Back them up before shortening them and keep complete index links together.
+- **Upgrade steps.** Keep `DSH_HOME` and the workspace registry. Stop other writers, update all profiles sharing the directory and restart DSH. An unambiguous legacy library is registered in place. Ambiguous originals are left alone. Upgrade directly from 0.7.0 with automatic local backup before migration. Users of the withdrawn 0.8.0 should update directly. [Installation, migration and recovery](installation.md#update-and-migrate)
 
 ## 0.8.1 — 2026-12-24
 

@@ -2,13 +2,13 @@
 
 [返回首页](../README.md) · [English](installation.md) · [插件配置](configuration.zh.md)
 
-本分支的 0.9.0 开发版需要 Node.js 24 或更高版本，支持 DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`。在实际使用的配置档案（profile）中安装。已发布的 0.8.1 适用于 DSH 0.3 系列。使用 0.4 多目录工作区时，请按下文[从本地目录安装](installation.zh.md#从本地目录安装)开发版。
+**0.9.0** 需要 Node.js 24 或更高版本，支持 DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`，包括 0.4 的多目录工作区。在实际使用的配置档案（profile）中安装。
 
-> **0.8.0 已撤回。** 如果通过 npm 安装了 0.8.0，请在 DSH 插件管理中检查更新并直接升级到 [0.8.1](CHANGELOG.zh.md#081--2026-12-24)。保留现有记忆库和迁移备份，避免用 0.7.0 写入已迁移的记忆库。
+> **0.8.0 已撤回。** 如果通过 npm 安装了 0.8.0，请在 DSH 插件管理中检查更新并直接升级到 [0.9.0](CHANGELOG.zh.md#090--2026-12-25)。保留现有记忆库和迁移备份，避免用 0.7.0 写入已迁移的记忆库。
 
 ## 从 npm 安装
 
-在 **插件 → 添加插件** 中选择 npm，输入 `dsh-project-automemory`，确认版本为 0.8.1 或更高。命令行用户可将 `<profile>` 换成实际配置名，运行以下命令。
+在 **插件 → 添加插件** 中选择 npm，输入 `dsh-project-automemory`，确认版本为 0.9.0 或更高。命令行用户可将 `<profile>` 换成实际配置名，运行以下命令。
 
 ```bash
 dsh plugin --profile <profile> add dsh-project-automemory
@@ -18,10 +18,10 @@ dsh plugin --profile <profile> add dsh-project-automemory
 
 ## 从 Git 安装
 
-在添加插件时选择 Git，填写 `https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.8.1`，也可以使用命令行安装同一标签。
+在添加插件时选择 Git，填写 `https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.9.0`，也可以使用命令行安装同一标签。
 
 ```bash
-dsh plugin --profile <profile> add "https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.8.1"
+dsh plugin --profile <profile> add "https://github.com/ThereWasAYang/dsh-project-automemory.git#v0.9.0"
 ```
 
 使用 `plugin_manager` 时也可以把完整 Git 地址作为 `target`。如需在 DSH 中查看 npm 的可用版本，请选择 [npm 安装](installation.zh.md#从-npm-安装)。
@@ -38,7 +38,9 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ## 更新和迁移
 
-**使用 0.9.0 开发版前**，请检查并备份已有的超限记忆文件。每个主题文件和共享索引 `MEMORY.md` 各自最多 64 KiB。索引已超限时，插件暂停常规读写并保留原件。请先复制原文件，再精简内容，确保每个 Markdown 链接完整。若迁移生成的新索引会超限，迁移也会暂停。主动从旧版备份整体回退时，插件会保留已验证原件的完整字节。超限的原件仍需精简后才能重新迁移。
+**先检查空闲整理设置。** Web 配置默认开启 [AutoDream](configuration.zh.md#autodream)。它可以把同一工作区不同会话的正式记忆和相关规则或声明发给整理模型，产生额外 Token 消耗。要保留自动提取并停用空闲整理，请在插件的 **配置 → AutoDream** 中关闭「空闲时整理记忆」并保存。已有的 `autoDream: false` 会保留。
+
+**升级到 0.9.0 前**，请检查并备份已有的超限记忆文件。每个主题文件和共享索引 `MEMORY.md` 各自最多 64 KiB。索引已超限时，插件暂停常规读写并保留原件。请先复制原文件，再精简内容，确保每个 Markdown 链接完整。若迁移生成的新索引会超限，迁移也会暂停。主动从旧版备份整体回退时，插件会保留已验证原件的完整字节。超限的原件仍需精简后才能重新迁移。
 
 **升级插件**　更新前先停止仍在进行的会话，退出其他使用旧版插件的 DSH 进程。若多个配置档案共用同一份记忆，请一并更新。更新后完全退出 DSH 再启动，在插件管理中核对实际加载的版本。桌面端若仍在系统托盘运行，请从托盘退出。
 

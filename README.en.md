@@ -9,23 +9,23 @@ Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a
 - **Learn from difficult tasks.** When the same problem takes three or more attempts in one task, the main model is prompted to save the problem and its verified solution together under Experience. This category also holds your corrections and confirmed approaches.
 - **Correct a fact and keep chatting.** Clear corrections take effect after backup. Choose **Undo** to restore the original or **Accept** to delete the temporary copy. The next turn or closing the host accepts the update. Deletion requests still need approval.
 - **Manage the library.** The card lists the latest 10 notes by default. You can still search all saved notes, set a different total and change the shared page size. Each file, including `MEMORY.md`, is limited to 64 KiB.
-- **Idle cleanup and usage.** The 0.9.0 development build enables [AutoDream](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/configuration.md#autodream) by default. Cleanup can use additional tokens. Turn it off in plugin settings. Work takes priority. Restore archived notes within 30 days and filter plugin usage by workspace, period and purpose.
+- **Idle cleanup and usage.** [AutoDream](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/configuration.md#autodream) is on by default in Web profiles. It organizes changed notes while the workspace is idle and stops when work starts. Restore archived notes within 30 days and filter plugin usage by workspace, period and purpose.
 
-> **Upgrading from 0.7.0?** You can go straight to 0.8.1. The plugin backs up and migrates existing notes locally. If subfolders in one repository used to share notes, open the original parent workspace to find them. [Upgrade and recovery](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate)
+> **Upgrading from 0.7.0?** You can go straight to 0.9.0. The plugin backs up and migrates existing notes locally. If subfolders in one repository used to share notes, open the original parent workspace to find them. [Upgrade and recovery](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate)
 
 ## Install
 
-> **If you use 0.8.0, update to [0.8.1](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.md#081--2026-12-24).** We withdrew 0.8.0 because a failed memory check could trigger repeated model calls. Keep your migration backups and avoid writing to a migrated library with 0.7.0.
+> **If you use 0.8.0, update to [0.9.0](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.md#090--2026-12-25).** We withdrew 0.8.0 because a failed memory check could trigger repeated model calls. Keep your migration backups and avoid writing to a migrated library with 0.7.0.
 
-The **0.9.0 development build** supports Node.js 24+ and DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`. Keep the same `DSH_HOME` to reuse existing libraries in place when their owner is clear. For multi-directory support, [install this local folder](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#install-a-local-folder).
+**0.9.0** supports Node.js 24+ and DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`. Keep the same `DSH_HOME` to reuse existing libraries in place when their owner is clear. All directories in a workspace share one library.
 
-For published versions, open **Plugins → Add plugin**, choose npm, enter the package name below and install it in your active profile.
+Open **Plugins → Add plugin**, choose npm, enter the package name below and install it in your active profile.
 
 ```text
 dsh-project-automemory
 ```
 
-> **Cost and privacy.** Optional model reviews are on by default. Extraction and review can send the current exchange, saved notes including their details, and applicable instructions loaded by DSH in multiple requests. A dedicated model may use a different provider. Disable **Automatic extraction and review** for local-only checks on explicit saves. Keep secrets out of memory.
+> **Cost and privacy.** Extraction and idle cleanup are on by default and can incur additional charges. Extraction and review can send the current exchange, saved notes and applicable instructions in multiple requests. Cleanup may also send notes from other sessions in the workspace and selected project declarations. A dedicated model may use a different provider. Disable **Organize memory when idle** separately or turn off **Automatic extraction and review** to stop all auxiliary model calls. Keep secrets out of memory.
 
 ## Verify your first note
 
