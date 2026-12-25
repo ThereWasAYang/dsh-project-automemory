@@ -10,7 +10,8 @@ A short notice under **Auto-extract in this session** explains when oversized us
 
 | Situation | Action |
 | --- | --- |
-| Clear correction | The notice beside the input shows the original and the active update. Choose **Undo** or **Accept** |
+| New note refined during the same turn | The panel shows one addition at the end of the turn. No confirmation is needed |
+| Clear correction to an existing memory | The notice beside the input shows the original and the active update. Choose **Undo** or **Accept** |
 | Update pending from an older version | Choose **Update memory** or **Keep current**. Expand **Review source** to inspect details |
 | Several possible targets or incompatible proposals with no clear correction | The current memory stays in effect. The plugin withdraws ambiguous suggestions without prompting. |
 | Deletion | Confirm to remove the note and its proposal. Deletion cannot be undone. Chat history and separate backups may still contain the original |
@@ -36,6 +37,8 @@ Select **Dream history** under **Project memory** in the Session panel. Choose a
 Archived originals live under `backups/dsh-project-automemory/<library>/dream/` in the DSH home. Schedules and usage are stored separately in `.project-memory/`. Usage logs contain opaque identifiers and metering fields such as purpose, times and counts. See [eligibility and usage filters](configuration.md#autodream).
 
 ## Notices and undo
+
+**New notes saved during a turn** appear in the panel when the turn ends. If the assistant revises a new note several times, the panel shows only the last version that passed validation. While that addition is the latest reversible update, **Undo** removes the entire new note. Intermediate versions cannot be restored.
 
 Suppose you say “Zhang San likes fish” and later correct it to “I was mistaken. Zhang San actually likes lamb.” Once the correction is identified, the saved note changes to lamb immediately. A non-blocking notice remains beside the input even if you close the panel, reload the page, switch sessions or pause extraction. Choose **Compare details** to see the original and updated bodies.
 

@@ -2,6 +2,14 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
+## 0.9.2 — Unreleased
+
+- **Fixed a misleading correction notice for new notes.** If the assistant saves a preference and then fixes the wording in the same turn, the workspace panel shows one addition when the turn ends. Intermediate wording stays out of the original-versus-current comparison and no **Undo / Accept** card appears.
+- **Undo removes the entire addition.** Using **Undo latest update** on that addition removes the new note, even if the assistant changed its topic, category or details. Other notes stay intact. Corrections to existing memories still get a backup and their own controls.
+- **Checks and usage counts still apply.** A shared topic alone cannot merge independent facts. Each changed proposal still goes through validation. Retrying a failed check cannot overwrite a later refinement. Extraction statistics count actual model requests, so a single addition may involve multiple checks.
+
+[Notices and undo](memory.md#notices-and-undo) · [When the model runs](extraction.md#when-the-model-runs)
+
 ## 0.9.1 — 2026-12-25
 
 **Seeing full paragraphs in Recent memories after upgrading from 0.7.0 to 0.9.0?** Update directly to 0.9.1. Existing notes return to two-line previews as soon as the new interface loads. You can keep your library and index as they are.

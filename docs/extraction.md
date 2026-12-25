@@ -6,7 +6,9 @@
 
 **During the conversation**, the main model can call `memory save` on its own. With automatic extraction enabled, the plugin encourages it to leave ordinary statements for review after the reply. It can still save explicit requests and verified lessons immediately. Saves start with local validation and may call a reviewer to compare existing facts or workspace rules.
 
-**How many extra API requests does a save make?** Semantic review counts as a separate request even when it uses the conversation model. Extraction statistics count these requests separately from the main conversation.
+**Refining a new note in the same turn.** The assistant can read back each successful save immediately. The plugin groups successive saves into one addition only when it can verify the exact version of a note created in the same session, workspace and turn. Existing notes, manual edits and deletion requests keep their usual safeguards.
+
+**How many extra API requests does a save make?** Semantic review counts as a separate request even when it uses the conversation model. Two checks on one new note count as two requests. Extraction statistics count these requests separately from the main conversation.
 
 | Situation | Extra model requests by the plugin |
 | --- | --- |
@@ -40,7 +42,7 @@ This behavior depends on the main model's available context and instruction foll
 
 ## Priority
 
-Workspace instructions take precedence. Both in-turn saves and background extraction should use one short sentence per fact and omit unnecessary details. Repeats leave timestamps unchanged. A new independent fact can be saved immediately. A clear correction with one verified target takes effect after backup. The owner can undo it before the next turn. Deletion requests still require approval. Different customers, modules or people can have different rules.
+Workspace instructions take precedence. Both in-turn saves and background extraction should use one short sentence per fact and omit unnecessary details. Repeats leave timestamps unchanged. A new independent fact can be saved immediately. A clear correction to an existing note with one verified target takes effect after backup. The owner can undo it before the next turn. Deletion requests still require approval. Different customers, modules or people can have different rules.
 
 | Category | What belongs here | Example |
 | --- | --- | --- |

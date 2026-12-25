@@ -430,6 +430,7 @@ test('DSH separates a parent and siblings regardless of repository layout, old c
 	const backend = await h.memoryDir();
 	assert.equal(new Set([original, frontend, backend]).size, 3);
 	await post(h, 'accept', { id: candidate }, 409);
+	await h.end();
 	assert.equal((await panelData(h)).items[0].text, date(30).text);
 	await h.select('first');
 	assert.equal((await h.turn()).source.count, 1);
@@ -950,6 +951,7 @@ for (const mode of ['save', 'auto']) {
 				await h.turn({ text: user, modelSelection });
 				const result = await h.execute({ command: 'save', key: preference.key, text: preference.text });
 				assert.match(result, keep ? /^Saved/u : /Not saved/u);
+				await h.end();
 			}
 			const page = await panelData(h);
 			assert.equal(page.items.length, Number(keep));
@@ -1991,7 +1993,7 @@ test('retired import endpoint cannot be replayed across projects, even by an old
 	}
 });
 
-test('A6 two racing first saves keep one current fact and require positive evidence for a replacement', async (t) => {
+test('A6 two racing first saves keep one addition and require positive evidence to change it', async (t) => {
 	for (const offline of [true, false]) {
 		const h = await simulate(t, { autoExtract: !offline });
 		await h.turn({ modelSelection });
@@ -2003,10 +2005,12 @@ test('A6 two racing first saves keep one current fact and require positive evide
 		const results = await Promise.all([changeDate(h, 25), changeDate(h, 29)]);
 		assert.equal(results.filter((text) => text.startsWith('Saved')).length, 1);
 		assert.equal(results.filter(text => text.startsWith(offline ? 'Not saved' : 'Updated')).length, 1);
+		await h.end();
 		const page = await panelData(h);
 		assert.equal(page.pendingReviewCount, 0);
 		assert.equal(page.total, 1);
-		assert.equal(page.replacements.length, Number(!offline));
+		assert.deepEqual(page.replacements, []);
+		assert.deepEqual((await panelData(h, { updates: 1 })).updates.map(u => u.changes), [['added']]);
 		const active = results.findIndex(text => text.startsWith(offline ? 'Saved' : 'Updated'));
 		assert.equal(page.items[0].text, date([25, 29][active]).text);
 		assert.equal(h.requests.length, Number(!offline));
@@ -2468,6 +2472,7 @@ test('manual comparison with a tiny context fails explicitly and can be retried.
 	h.llm.modelInfo = { context: { contextWindow: 32000 } };
 	await post(h, 'retry');
 	assert.equal(h.requests.length, 1);
+	await h.end();
 	assert.equal((await panelData(h)).total, 2);
 });
 
@@ -3714,6 +3719,7 @@ test('an edit of a second same-title fact preserves the first, replaces its hand
 	await changeDate(h, 25);
 	h.respond(() => review());
 	await propose(h, '验收', '试运行后进行独立的安全演练。');
+	await h.end();
 	const [second, first] = (await panelData(h)).items;
 	const edit = { type: 'project', key: second.key, text: second.text, detail: '详细说明 v2' };
 	await post(h, 'edit', { ...edit, id: second.id });
@@ -4748,6 +4754,208 @@ test('a longer restored link must fit the current index and a rejected undo rema
 	await awaitCleanup(h);
 });
 
+test('same-turn saves of a new fact expose one addition and undo never brings back the first draft', async t => {
+	const h = await simulate(t);
+	instructions(h, '项目使用 pnpm。');
+	await h.turn({ text: '小林是我的同学，喜欢吃牛肉。', modelSelection });
+	const save = { command: 'save', type: 'Character', key: '小林', text: '小林是用户小林的同学，喜欢吃牛肉。' };
+	const final = '小林是用户的同学，喜欢吃牛肉。';
+	assert.match(await h.execute(save), /^Saved/u);
+	const search = await h.execute({ command: 'search', query: '小林' });
+	const [, file, target_id] = /(Character\/([\da-f-]+)\.md)/u.exec(search);
+	assert.match(await h.execute({ command: 'view', path: file }), /用户小林/u);
+	const during = await panelData(h, { updates: 1 });
+	assert.deepEqual(during.updates, []);
+	assert.equal(during.undo, undefined);
+	for (const params of [{}, { q: '小林' }]) {
+		const mid = await panelData(h, params);
+		assert.equal(mid.total, 0);
+		assert.equal(mid.context.total, 0);
+		assert.equal(mid.undo, undefined);
+		assert.doesNotMatch(JSON.stringify(mid), /用户小林/u);
+	}
+	await assert.rejects(h.execute({ command: 'str_replace', path: file, old_str: save.text, new_str: final }), /protected/u);
+	const result = await h.execute({ ...save, text: final, target_id });
+	const waiting = await panelData(h, { updates: 1 });
+	assert.deepEqual(waiting.replacements, []);
+	assert.deepEqual(waiting.updates, []);
+	await h.complete('记住了。');
+
+	const page = await panelData(h);
+	const status = await panelData(h, { updates: 1 });
+	assert.deepEqual(page.replacements, []);
+	assert.deepEqual(status.replacements, []);
+	assert.deepEqual(await backupNames(h), []);
+	assert.match(result, /^Updated .*in place/u);
+	assert.doesNotMatch(result, /undo|confirmation/u);
+	assert.notEqual(status.stamp, waiting.stamp);
+	assert.deepEqual(page.items.map(i => [i.file, i.text]), [[file, final]]);
+	assert.equal(page.pendingReviewCount, 0);
+	assert.deepEqual(status.updates.map(u => [u.turn, u.changes, u.keys]), [[h.turnId, ['added'], ['小林']]]);
+	assert.equal(status.undo.id, page.undo.id);
+	assert.equal(status.undo.at, status.updates[0].at);
+	assert.doesNotMatch(JSON.stringify([page, status, await index(h), await raw(h, file)]), /用户小林/u);
+	assert.equal(h.requests.length, 2);
+	assert.equal(page.extractionUsage.calls, 2);
+	await post(h, 'undo', { id: page.undo.id });
+	assert.deepEqual((await panelData(h)).items, []);
+	assert.deepEqual((await panelData(h, { updates: 1 })).updates, []);
+	await absent(join(await h.memoryDir(), file));
+	await absent(join(await h.memoryDir(), 'MEMORY.md'));
+});
+
+test('same-turn refinements keep only the last topic, path and detail, including local-only writes', async t => {
+	const h = await simulate(t, { autoExtract: false });
+	await h.turn({ modelSelection });
+	await changeDate(h, 25, { detail: '待商议' });
+	const target_id = /project\/([\da-f-]+)\.md/u.exec(await index(h))[1];
+	await changeDate(h, 29, { target_id, detail: '内部讨论稿' });
+	const last = { target_id, type: 'reference', detail: 'https://example.org/calendar' };
+	const text = '验收时间在外部看板维护。';
+	assert.match(await propose(h, '验收看板', text, last), /^Updated .*Local checks/u);
+	assert.match(await propose(h, '验收看板', text, last), /Already recorded/u);
+	await h.end();
+	const page = await panelData(h);
+	const file = 'reference/' + target_id + '.md';
+	assert.deepEqual(page.items.map(i => i.file), [file]);
+	assert.deepEqual(page.replacements, []);
+	assert.deepEqual(await backupNames(h), []);
+	const status = await panelData(h, { updates: 1 });
+	assert.deepEqual(status.updates.map(u => u.keys), [['验收看板']]);
+	assert.equal(await stableId(h, page.items[0]), target_id);
+	assert.equal((await post(h, 'detail', { id: page.items[0].id })).detail, last.detail);
+	const dir = await h.memoryDir();
+	await absent(join(dir, 'project', target_id + '.md'));
+	const state = async () => JSON.parse(await readFile(join(dirname(dir), '.memory-state/state.json')));
+	const { hash } = await import('../lib/transactions.js');
+	assert.equal((await state()).dream.noExport[target_id], hash(await raw(h, file)));
+	await post(h, 'undo', { id: page.undo.id });
+	assert.equal((await state()).dream.noExport[target_id], undefined);
+	await absent(join(dir, file));
+	await absent(join(dir, 'project', target_id + '.md'));
+	assert.equal(h.requests.length, 0);
+});
+
+test('same-turn undo drops only the refined addition and preserves a same-key sibling and handwritten index', async t => {
+	const h = await simulate(t);
+	await propose(h, '项目', '产品代号为雾松。');
+	const path = join(await h.memoryDir(), 'MEMORY.md');
+	const base = '\uFEFF# 说明\r\n\r\n' + (await index(h)).replaceAll('\n', '\r\n') + '<!-- 保留 -->';
+	await writeFile(path, base);
+	await h.turn({ modelSelection });
+	await changeDate(h, 25);
+	const target_id = /project\/([\da-f-]+)\.md/u.exec(await index(h))[1];
+	const other = '试运行后进行独立的安全演练。';
+	await propose(h, '验收', other);
+	const before = await index(h);
+	await changeDate(h, 29, { target_id });
+	await h.end();
+	const page = await panelData(h);
+	assert.deepEqual(page.items.map(i => i.text), [date(29).text, other, '产品代号为雾松。']);
+	assert.deepEqual(page.replacements, []);
+	const events = async () => (await panelData(h, { updates: 1 })).updates.filter(u => u.turn === h.turnId);
+	assert.deepEqual((await events()).map(u => u.changes), [['added'], ['added']]);
+	await post(h, 'undo', { id: page.undo.id });
+	assert.equal(await index(h), before.split('\r\n').filter(line => !line.includes(target_id)).join('\r\n'));
+	assert.deepEqual((await events()).map(u => u.changes), [['added']]);
+	assert.deepEqual((await panelData(h)).items.map(i => i.text), [other, '产品代号为雾松。']);
+	await post(h, 'undo', { id: page.undo.id }, 409);
+});
+
+test('a later same-turn save may return to earlier wording without losing the final key', async t => {
+	const h = await simulate(t);
+	await h.turn({ modelSelection });
+	await changeDate(h, 25);
+	const target_id = /project\/([\da-f-]+)\.md/u.exec(await index(h))[1];
+	for (const day of [29, 30, 29]) assert.match(await changeDate(h, day, { target_id }), /in place/u);
+	const final = { target_id, key: '首批验收' };
+	assert.match(await changeDate(h, 29, final), /in place/u);
+	assert.match(await changeDate(h, 29, final), /Already recorded/u);
+	await h.end();
+	const page = await panelData(h);
+	assert.deepEqual(page.items.map(i => [i.key, i.text]), [[final.key, date(29).text]]);
+	assert.deepEqual(page.replacements, []);
+	assert.deepEqual((await panelData(h, { updates: 1 })).updates.map(u => u.keys), [[final.key]]);
+});
+
+test('a hand edit to a new file blocks same-turn refinement and undo, even with the same ID and description', async t => {
+	const h = await simulate(t);
+	await h.turn({ modelSelection });
+	await changeDate(h, 25, { detail: '初稿' });
+	const [, file, target_id] = /(project\/([\da-f-]+)\.md)/u.exec(await index(h));
+	const path = join(await h.memoryDir(), file);
+	const manual = (await raw(h, file)).replace('初稿', '人工作出的补充');
+	await writeFile(path, manual);
+	assert.match(await changeDate(h, 29, { target_id }), /^Not saved/u);
+	await h.end();
+	const page = await panelData(h);
+	assert.deepEqual(page.replacements, []);
+	await post(h, 'undo', { id: page.undo.id }, 409);
+	assert.equal(await readFile(path, 'utf8'), manual);
+	assert.deepEqual(await backupNames(h), []);
+});
+
+test('the whole workspace panel waits for the final wording, even in an inactive sibling session', async t => {
+	const h = await simulate(t);
+	await workspacePair(h);
+	await h.turn({ modelSelection });
+	await changeDate(h, 25);
+	const target_id = /project\/([\da-f-]+)\.md/u.exec(await index(h))[1];
+	const history = { sessionId: 'history' };
+	for (const params of [history, { ...history, q: '验收' }]) {
+		const page = await panelData(h, params);
+		assert.equal(page.total, 0);
+		assert.doesNotMatch(JSON.stringify(page), /12-25/u);
+	}
+	await changeDate(h, 29, { target_id });
+	const mid = await panelData(h, { ...history, updates: 1 });
+	await h.end();
+	const page = await panelData(h, history);
+	assert.notEqual(page.stamp, mid.stamp);
+	assert.deepEqual(page.items.map(i => i.text), [date(29).text]);
+	assert.deepEqual(page.replacements, []);
+	assert.equal(page.undo, undefined);
+});
+
+test('a failed earlier refinement cannot replace a later accepted save on owner retry', async t => {
+	const h = await simulate(t);
+	instructions(h, '项目使用 pnpm。');
+	await h.turn({ modelSelection });
+	await changeDate(h, 25);
+	const target_id = /project\/([\da-f-]+)\.md/u.exec(await index(h))[1];
+	h.respond(() => '{"memories":[]}');
+	assert.match(await changeDate(h, 27, { target_id }), /^Not saved/u);
+	h.respond(() => review());
+	assert.match(await changeDate(h, 29, { target_id }), /in place/u);
+	await h.end();
+	const page = await panelData(h);
+	assert.equal(page.canRetry, true);
+	await post(h, 'retry');
+	const after = await panelData(h);
+	assert.deepEqual(after.items.map(i => i.text), [date(29).text]);
+	assert.deepEqual(after.replacements, []);
+	assert.deepEqual(after.undo, page.undo);
+	assert.deepEqual(await backupNames(h), []);
+});
+
+test('a new fact from the preceding turn is still a reversible replacement target', async t => {
+	const h = await simulate(t);
+	await h.turn({ modelSelection });
+	await changeDate(h, 25);
+	await h.end();
+	const first = (await panelData(h)).items[0];
+	const target_id = await stableId(h, first);
+	const initial = await raw(h, first.file);
+	await h.turn({ modelSelection });
+	assert.match(await changeDate(h, 29, { target_id }), /undo it before the next turn/u);
+	const page = await panelData(h);
+	assert.equal(page.replacements[0].previous, date(25).text);
+	assert.equal(page.undo, undefined);
+	await post(h, 'undo-replacement', { id: page.replacements[0].id });
+	assert.equal(await raw(h, first.file), initial);
+	await awaitCleanup(h);
+});
+
 test('two ordered tool corrections in one turn leave only the final change reversible', async t => {
 	const h = await simulate(t);
 	await changeDate(h, 25);
@@ -4852,6 +5060,7 @@ test('ID ownership isolates reminders, searches, notes, actions and inactive ses
 	await changeDate(h, 25);
 	await h.execute({ command: 'create', path: 'notes/private.md', file_text: 'first only' });
 	const project = dirname(await h.memoryDir());
+	await h.end();
 	const one = await panelData(h);
 	assert.equal(one.items[0].text, date(25).text);
 	assert.match((await h.turn()).text, /2026-12-25/u);
