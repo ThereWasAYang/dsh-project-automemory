@@ -616,6 +616,29 @@ test('v7 corrections and methods go directly to experience while personal experi
 	await missing(join(p.memory, 'feedback'));
 });
 
+test('v7 migration distinguishes the user/message event from actual mentions of the user', async t => {
+	const p = await setup(t, {
+		'MEMORY.md': [
+			'## Project layout',
+			'- `index.js` restores the saved `user/message` event at the start of each turn.',
+			'- The user reviews each user/message event before sending a reply.',
+			'## Events',
+			'- 入口在收到 user/message 后刷新状态。',
+			'- See https://example.org/user/message for the event schema.',
+		].join('\n'),
+	});
+	const result = await p.upgrade();
+	assert.equal(result.imported, 4);
+	const book = await p.book();
+	assert.deepEqual(book.issues, []);
+	for (const [marker, type] of [['index.js', 'project'], ['The user', 'Character'], ['入口', 'project'], ['https://', 'reference']]) {
+		const item = book.items.find(row => row.text.includes(marker));
+		assert.equal(item?.type, type, marker);
+		assert.ok(item.path.startsWith(type + '/'));
+		assert.ok(item.text.includes('user/message'));
+	}
+});
+
 test('a pre-rename rollback does not claim an existing handwritten experience directory', async (t) => {
 	const name = 'experience/field-notes.md';
 	const content = '旧项目自带的手写现场记录。';

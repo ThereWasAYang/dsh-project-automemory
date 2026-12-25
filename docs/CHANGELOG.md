@@ -2,6 +2,11 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
+## 0.9.1 — Unreleased
+
+- Fixed stale styles in **Recent memories** after updating the plugin in an open DSH window. Upgrades from 0.7.0 could show entire paragraphs in collapsed rows. Previews now show at most two lines. Expand a row to read its full description. Note contents and topic names stay unchanged.
+- Fixed a migration issue where `user` in the DSH event name `user/message` could make a technical note appear under **Character**. Notes about the event alone now go under **Project**. Separate mentions of people, experience and reference links still follow the existing classification rules. Previously migrated notes keep their categories and file locations.
+
 ## 0.9.0 — 2026-12-25
 
 **All directories in one DSH workspace now share a memory library.** Clear corrections take effect immediately and can be undone. While a workspace is idle, AutoDream checks saved notes. You can inspect each change, restore originals by group and compare model usage across workspaces.

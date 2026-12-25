@@ -5,13 +5,14 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import pkg from '../package.json' with { type: 'json' };
 
-async function browser(react = {}, globals = {}, primitives = {}, services = {}) {
+const clientFile = new URL('../' + pkg.exports['./client'], import.meta.url);
+
+async function browser(react = {}, globals = {}, primitives = {}, services = {}, source) {
 	assert.equal(pkg.dsh.client.platform, 'web');
-	const file = new URL('../' + pkg.exports['./client'], import.meta.url);
 	let entry, dictionaries;
 	const slots = new Map();
 	const loader = { load: value => { entry = value; } };
-	runInNewContext(await readFile(file, 'utf8'), { TextEncoder, ...globals, window: { ...globals.window, __ModuleLoader__: loader } });
+	runInNewContext(source ?? await readFile(clientFile, 'utf8'), { TextEncoder, ...globals, window: { ...globals.window, __ModuleLoader__: loader } });
 	assert.equal(entry.id, pkg.name);
 	const plugin = entry.factory(id => {
 		if (id === 'react') return { createElement: (type, props, ...children) => ({ type, props, children }), useId: () => 'test', ...react };
@@ -55,6 +56,34 @@ test('the browser entry contributes a localized section after background jobs an
 	}).props.key;
 	assert.notEqual(key('session', 'one'), key('session', 'two'));
 	assert.notEqual(key('first', 'one'), key('second', 'one'));
+});
+
+test('hot upgrades replace the legacy stylesheet but identical panels share one React resource', async () => {
+	// React retains the first stylesheet for a given href even after unmount.
+	const sheets = new Map([[pkg.name, 'legacy styles without a two-line preview']]);
+	async function mount(source) {
+		const { slots } = await browser({
+			useRef: current => ({ current }), useState: initial => [initial], useEffect() {},
+		}, {}, {}, {}, source);
+		const view = slots.get('conversation.session.panel.section').component({
+			sessionId: 'demo', useSession: read => read({ running: false }), useProjection: () => 'repo', t: key => key,
+		});
+		const sheet = view.type(view.props).children.find(node => node?.type === 'style');
+		assert.equal(sheet.props.precedence, 'plugin');
+		const { href } = sheet.props;
+		assert.ok(href);
+		if (!sheets.has(href)) sheets.set(href, sheet.children[0]);
+		return sheets.get(href);
+	}
+	const source = await readFile(clientFile, 'utf8');
+	const css = await mount(source);
+	assert.match(css, /\.note-label\s*\{[^}]*-webkit-line-clamp:\s*2\b/u);
+	assert.match(css, /\.note\[data-expanded\] \.note-label\s*\{[^}]*display:\s*block/u);
+	assert.equal(await mount(source), css);
+	assert.equal(sheets.size, 2);
+	// A same-length CSS change must also acquire a new resource.
+	assert.match(await mount(source.replace('-webkit-line-clamp:2', '-webkit-line-clamp:3')), /-webkit-line-clamp:3/u);
+	assert.equal(sheets.size, 3);
 });
 
 test('a non-blocking status and a separate completed-turn footer work with the panel closed', async () => {
