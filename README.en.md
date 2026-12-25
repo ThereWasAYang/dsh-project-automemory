@@ -9,6 +9,7 @@ Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a
 - **Learn from difficult tasks.** When the same problem takes three or more attempts in one task, the main model is prompted to save the problem and its verified solution together under Experience. This category also holds your corrections and confirmed approaches.
 - **Correct a fact and keep chatting.** Clear corrections take effect after backup. Choose **Undo** to restore the original or **Accept** to delete the temporary copy. The next turn or closing the host accepts the update. Deletion requests still need approval.
 - **Manage the library.** The card lists the latest 10 notes by default. You can still search all saved notes, set a different total and change the shared page size. Each file, including `MEMORY.md`, is limited to 64 KiB.
+- **Idle cleanup and usage.** The 0.9.0 development build enables [AutoDream](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/configuration.md#autodream) by default. Cleanup can use additional tokens. Turn it off in plugin settings. Work takes priority. Restore archived notes within 30 days and filter plugin usage by workspace, period and purpose.
 
 > **Upgrading from 0.7.0?** You can go straight to 0.8.1. The plugin backs up and migrates existing notes locally. If subfolders in one repository used to share notes, open the original parent workspace to find them. [Upgrade and recovery](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate)
 

@@ -18,6 +18,10 @@
         # A partial pair suspends extraction until corrected.
         extractProvider: ''
         extractModel: ''
+        # Idle maintenance is on by default. An empty pair inherits the extraction route.
+        autoDream: true
+        dreamProvider: ''
+        dreamModel: ''
         # UTF-8 bytes per turn. Raising either limit may increase token usage and latency.
         # Oversized user input skips extraction. An oversized reply is omitted in full.
         maxExtractUserBytes: 4096

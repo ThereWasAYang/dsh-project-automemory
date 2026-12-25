@@ -4,6 +4,7 @@
  * Set DSH_TEST_REAL_PEERS=1 in a packaged installation to use the Host modules.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import fs, { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
@@ -39,7 +40,7 @@ const peers = {
 		'export const resolveDshHome = () => process.env.DSH_HOME, dshHomeDisplay = () => "~/.dsh"',
 	'@deepseek-ai/schemastery': `
 		const field = () => ({ min: field, max: field, step: field, pattern: field, default: value => ({ volatile: () => value }) });
-		export default {object: value => ({ i18n: () => ({ dict: value }) }), array: field, string: field, number: field, boolean: field}`,
+		export default {object: value => ({ i18n: () => ({ dict: value }) }), any: field, array: field, string: field, number: field, boolean: field}`,
 };
 const hooks =
 	process.env.DSH_TEST_REAL_PEERS === '1'
@@ -53,15 +54,19 @@ const hooks =
 const { apply, Config } = await import('../index.js');
 hooks?.deregister();
 
-async function simulate(context, config = {}, { web = true, headless = false } = {}) {
+async function simulate(context, config = {}, { web = true, headless = false, webProfile = false } = {}) {
 	const dshHome = await mkdtemp(join(tmpdir(), 'dsh-host-'));
-	context.after(() => rm(dshHome, { recursive: true, force: true }));
+	context.after(async () => {
+		await dispose();
+		await rm(dshHome, { recursive: true, force: true });
+	});
 	const oldHome = process.env.DSH_HOME;
 	let tool,
 		route,
 		turn = 0;
 	const history = [];
 	const listeners = {};
+	const auxiliaryRoutes = new Map();
 	const disposers = [];
 	const requests = [];
 	const warnings = [];
@@ -124,6 +129,10 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 		connection: {
 			fetch: {
 				register(value) {
+					if (webProfile && value.path !== '/api/project-memory/recent') {
+						auxiliaryRoutes.set(value.path.split('/').at(-1), value);
+						return () => auxiliaryRoutes.delete(value.path.split('/').at(-1));
+					}
 					assert.equal(value.path, '/api/project-memory/recent');
 					assert.deepEqual(value.methods, ['GET', 'POST']);
 					route = value;
@@ -147,7 +156,11 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 			},
 		},
 		on: (name, fn) => {
-			listeners[name] = fn;
+			const previous = listeners[name];
+			listeners[name] = !previous ? fn : (...args) => {
+				previous(...args);
+				return fn(...args);
+			};
 		},
 		logger: {
 			warn: (message, ...args) => {
@@ -156,6 +169,16 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 		},
 	};
 	if (!web) delete ctx.connection;
+	if (webProfile) {
+		services.profileContext = { name: 'web' };
+		agent.model = { current: () => ({ provider: 'current', model: 'chat' }) };
+		agent.status = 'idle';
+		agent.inbox = { nextTurn: [], nextStep: [] };
+		services.agents = { list: () => [agent], get: id => id === session.id ? agent : undefined };
+		services.sessions = ctx.sessions;
+		ctx.sessions.list = () => [session];
+		services.jobs = ctx.jobs = { list: () => [], events: { subscribe: () => () => {} } };
+	}
 	try {
 		process.env.DSH_HOME = dshHome;
 		apply(ctx, config);
@@ -182,7 +205,6 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 	async function dispose() {
 		for (const callback of disposers.splice(0)) await callback();
 	}
-	context.after(dispose);
 	async function select(name) {
 		cwd = join(dshHome, name);
 		await mkdir(join(cwd, '.git'), { recursive: true });
@@ -191,6 +213,8 @@ async function simulate(context, config = {}, { web = true, headless = false } =
 	return {
 		tool,
 		preStep,
+		auxiliaryRoutes,
+		insert: () => listeners['agent/inbox/inserted']({ agent, message: { source: { kind: 'user' } } }),
 		select,
 		requests,
 		warnings,
@@ -3275,6 +3299,7 @@ test('plugin schema defaults match every field of the installed profile patch', 
 		: Config.dict;
 	const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
 	const fields = [...patch.matchAll(/^ {8}(\w+):(?: (.+))?$/gmu)];
+	assert.equal(config.autoDream, true);
 	assert.deepEqual(fields.map(([, key]) => key).sort(), Object.keys(config).sort());
 	for (const [, name, value] of fields) {
 		assert.equal(value, config[name] === '' ? "''" : String(config[name]), name);
@@ -3459,6 +3484,7 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 			};
 		},
 	};
+	apply(parent, refs);
 	context.after(async () => {
 		response.resolve();
 		await Promise.all(actions.splice(0).map((fn) => fn?.()));
@@ -3466,7 +3492,6 @@ test('volatile config only restarts a changed runtime, cancels old work and cont
 		else process.env.DSH_HOME = oldHome;
 		await rm(home, { recursive: true, force: true });
 	});
-	apply(parent, refs);
 	assert.deepEqual(configure, { auto: false });
 	assert.match(tool.description, /MEMORY\.md/u);
 	await reload([['maxBytes']]);
@@ -5206,4 +5231,304 @@ test('ambiguous copies and unavailable primary directories or environments retur
 		assert.deepEqual(await readdir(join(dir,'memory')), []);
 		assert.deepEqual(h.requests, []);
 	}
+});
+
+test('an empty Web workspace with default Dream settings renders the memory panel without allocating a library', async t => {
+	const h = await simulate(t, {}, { webProfile: true });
+	const group = await h.group();
+	group.id = 'new-empty-workspace';
+	const view = await panelData(h);
+	assert.equal(view.total, 0);
+	assert.equal(view.context.count, 0);
+	assert.ok(view.dreamAvailable);
+	const result = await h.auxiliaryRoutes.get('dream-history').fetch(
+		new Request('http://localhost/api/project-memory/dream-history?sessionId=' + h.session.id));
+	assert.equal((await result.json()).reason, 'empty-library');
+	assert.equal((await readdir(join(h.dshHome, 'projects')).catch(() => [])).length, 0);
+	assert.equal(h.requests.length, 0);
+});
+
+async function dreamHost(t, config = {}) {
+	const host = await simulate(t, config, { webProfile: true });
+	host.llm.modelInfo.context = { contextWindow: 131072 };
+	const workspace = await host.group();
+	workspace.id = 'dream-library';
+	const dir = await host.memoryDir();
+	const { Edition, emptyBook } = await import('../lib/library.js');
+	const { record } = await import('../lib/records.js');
+	const edit = new Edition(dirname(dir), emptyBook());
+	edit.set(record(formal('演练', '只在2020-01-01 北京时间当天临时走演练网关'),
+		{ sessionId: host.session.id, extractedAt: '2020-01-01T00:00:00Z' }));
+	await edit.save();
+	const api = (name, suffix = '', body) => host.auxiliaryRoutes.get(name).fetch(
+		new Request('http://dsh.internal/api/project-memory/' + name + suffix, body ? { method: 'POST',
+			headers: { 'content-type': 'application/json', host: '127.0.0.1:4567', origin: 'http://127.0.0.1:4567' },
+			body: JSON.stringify(body) } : {}));
+	const getHistory = async () => (await api('dream-history', '?sessionId=' + host.session.id)).json();
+	async function start() {
+		const { actionToken } = await getHistory();
+		const response = await api('dream-start', '', { sessionId: host.session.id, actionToken, requestId: crypto.randomUUID() });
+		assert.equal(response.status, 202);
+		return response.json();
+	}
+	async function complete() {
+		for (let i = 0; i < 120; i++) {
+			const history = await getHistory();
+			if (history.entries?.length && history.reason !== 'publishing') return history.entries[0];
+			await new Promise(resolve => setTimeout(resolve, 10));
+		}
+		assert.fail('Dream did not settle');
+	}
+	return { host, api, getHistory, start, complete };
+}
+
+function reviewExpired(opts) {
+	const { materials } = inputOf(opts);
+	assert.doesNotMatch(JSON.stringify(materials), /test-session|dream-library|session_id|\/private/u);
+	const result = { relation: 'expired', retire: materials.find(row => row.id.startsWith('m')).id, survivor: null,
+		evidence: [materials.find(row => row.id.startsWith('e')).id], sameScope: true, losesQualifier: false };
+	return withUsage(JSON.stringify(result), { totalTokens: 25 }, { inputTokens: 20, outputTokens: 10, totalTokens: 30 });
+}
+
+test('Web Host dispatch is tool-free, scoped to the independent model, separately metered and restorable', async t => {
+	const { host, api, getHistory, start, complete } = await dreamHost(t,
+		{ dreamProvider: 'review', dreamModel: 'slow', extractProvider: 'broken' });
+	const history = await getHistory();
+	assert.deepEqual(history.effectiveRoute, { provider: 'review', model: 'slow' });
+	assert.equal(history.canStartManually, true);
+	host.respond(opts => {
+		assert.equal(opts.provider, 'review');
+		assert.equal(opts.model, 'slow');
+		assert.equal(opts.tools, undefined);
+		assert.equal(opts.messages.length, 1);
+		return reviewExpired(opts);
+	});
+	await start();
+	const entry = await complete();
+	assert.equal(entry.outcome, 'completed');
+	assert.equal(host.requests.length, 2);
+	assert.equal(entry.usage.total, 60);
+	assert.equal((await usageOf(host)).calls, 0);
+	const view = await (await api('usage', '?window=1h')).json();
+	assert.equal(view.byPurpose.dream.total, 60);
+	assert.equal(view.byPurpose.memory.calls, 0);
+	const id = entry.groups[0].groupId;
+	const detail = await (await api('dream-history', '?sessionId=' + host.session.id + '&groupId=' + id)).json();
+	assert.equal(detail.key, '演练');
+	const fields = { id, actionToken: detail.actionToken };
+	assert.ok((await post(host, 'restore-dream', fields)).changed);
+	await post(host, 'restore-dream', fields, 409);
+	assert.match(await index(host), /演练网关/u);
+});
+
+test('default Dream inherits the session route but picks extraction effort on both model calls', async t => {
+	const { host, start, complete } = await dreamHost(t);
+	host.services.agents.get(host.session.id).model.current = () =>
+		({ provider: 'current', model: 'chat', reasoningEffort: 'high' });
+	host.llm.modelInfo.reasoning = { defaultEffort: 'high', efforts: ['high', 'low', 'minimal'].map(id => ({ id })) };
+	host.respond(reviewExpired);
+	await start();
+	assert.equal((await complete()).outcome, 'completed');
+	assert.equal(host.requests.length, 2);
+	for (const request of host.requests) {
+		assert.equal(request.provider, 'current');
+		assert.equal(request.model, 'chat');
+		assert.equal(request.reasoningEffort, 'minimal');
+		assert.equal(request.maxTokens, 4096);
+	}
+});
+
+test('Dream does not dispatch a call without a verifiable context window', async t => {
+	const { host, start, complete } = await dreamHost(t);
+	delete host.llm.modelInfo.context;
+	await start();
+	const row = await complete();
+	assert.equal(row.reason, 'context-limit');
+	assert.equal(row.usage.calls, 0);
+	assert.equal(host.requests.length, 0);
+});
+
+test('Dream route inheritance, incomplete configuration and independent privacy gates', async t => {
+	for (const [config, expected] of [
+		[{}, { provider: 'current', model: 'chat' }],
+		[{ extractProvider: 'extract', extractModel: 'primary' }, { provider: 'extract', model: 'primary' }],
+		[{ dreamProvider: 'r', dreamModel: 'q', autoExtract: false }, 'privacy'],
+		[{ dreamProvider: 'r', dreamModel: 'q', maxBytes: 0 }, 'privacy'],
+		[{ dreamProvider: 'r' }, 'config-invalid'], [{ dreamModel: false }, 'config-invalid'],
+		[{ autoDream: true }, { provider: 'current', model: 'chat' }],
+		[{ autoDream: 'true' }, 'config-invalid'], [{ autoDream: null }, 'config-invalid'],
+		[{ autoDream: false }, 'off'], [{ autoDream: false, dreamProvider: 'r', dreamModel: 'q' }, 'off'],
+	]) {
+		const { getHistory, host } = await dreamHost(t, config);
+		const view = await getHistory();
+		if (typeof expected === 'string') {
+			assert.equal(view.reason, expected);
+			assert.ok(!view.actionToken);
+		} else assert.deepEqual(view.effectiveRoute, expected);
+		assert.equal(host.requests.length, 0);
+	}
+});
+
+test('new input never awaits a stuck Dream adapter and a late answer cannot reach the library', { timeout: 5000 }, async t => {
+	const { start, complete, host } = await dreamHost(t);
+	const late = Promise.withResolvers(), entered = Promise.withResolvers();
+	host.respond(opts => { entered.resolve(opts.signal); return late.promise; });
+	await start();
+	const inflight = await entered.promise;
+	host.insert();
+	const message = await host.turn({ text: '开始下一项任务。', modelSelection });
+	assert.match(message.text, /演练网关/u);
+	assert.ok(inflight.aborted);
+	const row = await complete();
+	assert.equal(row.outcome, 'interrupted');
+	assert.equal(row.usage.unknown, 1);
+	late.resolve('{"relation":"keep"}');
+	assert.match(await index(host), /演练网关/u);
+});
+
+// Optional latency diagnostic. A held provider or lock is released by the
+// test only *after* the foreground step finishes. DSH_TEST_DREAM_HOLD=1
+// keeps the first blocker of each kind pending for an extra real minute.
+if (process.env.DSH_TEST_DREAM_PRESSURE === '1') test('foreground acceptance latency across hung background work', async t => {
+	const { tryDirectoryLock } = await import('../lib/filesystem.js');
+	const runs = new Map();
+	for (let i = 0; i < 20; i++) {
+		for (const kind of ['off', 'hung-model', 'held-lock', 'peer-lock', 'archive-io', 'usage-io']) {
+			const { host, start, complete } = await dreamHost(t, { autoDream: kind !== 'off' });
+			const wait = Promise.withResolvers(), started = Promise.withResolvers();
+			const hold = i === 0 && kind !== 'off' && process.env.DSH_TEST_DREAM_HOLD === '1';
+			const timer = setTimeout(() => {
+				started.reject(Error('fixture did not reach the requested phase'));
+				wait.reject(Error('foreground blocked'));
+			}, hold ? 90000 : 60000);
+			const originalOpen = fs.open;
+			let holder, child;
+			try {
+				if (kind === 'hung-model') {
+					host.respond(() => { started.resolve(); return wait.promise; });
+					await start();
+					await started.promise;
+				}
+				if (kind === 'held-lock') {
+					holder = tryDirectoryLock(dirname(await host.memoryDir()), () => { started.resolve(); return wait.promise; });
+					await started.promise;
+				}
+				if (kind === 'peer-lock') {
+					const url = new URL('../lib/filesystem.js', import.meta.url).href;
+					child = spawn(process.execPath, ['--input-type=module', '-e',
+						`import {tryDirectoryLock} from ${JSON.stringify(url)};
+						await tryDirectoryLock(process.argv[1], () => new Promise(resolve => {
+							process.stdin.once('end', resolve); process.stdin.resume(); process.stdout.write('held');
+						}));`, dirname(await host.memoryDir())], { stdio: ['pipe', 'pipe', 'inherit'] });
+					child.stdout.once('data', () => started.resolve());
+					holder = new Promise(resolve => child.once('exit', code => {
+						if (code !== 0) started.reject(Error('peer exited'));
+						resolve(code);
+					}));
+					await started.promise;
+				}
+				if (kind.endsWith('-io')) {
+					fs.open = async (file, ...args) => {
+						const path = String(file).replaceAll('\\', '/');
+						if (kind === 'archive-io' ? path.includes('/dream/.dsh-automemory-tmp-') : path.endsWith('.ndjson')) {
+							started.resolve();
+							await wait.promise;
+						}
+						return originalOpen(file, ...args);
+					};
+					syncBuiltinESMExports();
+					host.respond(reviewExpired);
+					await start();
+					await started.promise;
+				}
+				const before = performance.now();
+				host.insert();
+				const received = performance.now();
+				await host.turn({ modelSelection });
+				const done = performance.now();
+				if (!runs.has(kind)) runs.set(kind, []);
+				runs.get(kind).push([received - before, done - before]);
+				assert.ok(done - before < 1400);
+				if (hold) {
+					await new Promise(resolve => setTimeout(resolve, 60000));
+					if (child) assert.equal(child.exitCode, null);
+					t.diagnostic(JSON.stringify({ kind, heldMs: Math.round(performance.now() - before),
+						foregroundMs: +(done - before).toFixed(3) }));
+				}
+			} finally {
+				wait.resolve('{"relation":"unknown"}');
+				fs.open = originalOpen;
+				syncBuiltinESMExports();
+				child?.stdin.end();
+				clearTimeout(timer);
+				await holder;
+				if (kind === 'hung-model' || kind.endsWith('-io')) {
+					const row = await complete();
+					if (kind !== 'usage-io') {
+						assert.equal(row.outcome, 'interrupted');
+						assert.match(await index(host), /演练网关/u);
+					}
+				}
+				await host.dispose();
+			}
+		}
+	}
+	for (const [kind, values] of runs) {
+		const stats = [0, 1].map(index => {
+			const data = values.map(v => +v[index].toFixed(3)).sort((a, b) => a - b);
+			return { p50: data[9], p95: data[18], max: data.at(-1) };
+		});
+		t.diagnostic(JSON.stringify({ kind, n: values.length, acceptedMs: stats[0], stepMs: stats[1] }));
+	}
+});
+
+test('undoing an offline replacement reinstates the original privacy version', async t => {
+	const { hash, STATE } = await import('../lib/transactions.js');
+	const h = await simulate(t, { autoExtract: false });
+	await changeDate(h, 25);
+	const root = dirname(await h.memoryDir());
+	const { file } = (await panelData(h)).items[0];
+	const target_id = await stableId(h, { file });
+	const marked = async () => JSON.parse(await readFile(join(root, STATE))).dream.noExport[target_id];
+	const before = await raw(h, file);
+	assert.equal(await marked(), hash(before));
+	assert.match(await changeDate(h, 29, { target_id }), /^Updated/u);
+	assert.equal(await marked(), hash(await raw(h, file)));
+	await post(h, 'undo-replacement', { id: (await panelData(h)).replacements[0].id });
+	assert.equal(await raw(h, file), before);
+	assert.equal(await marked(), hash(before));
+	assert.equal(h.requests.length, 0);
+});
+
+test('a foreground memory save facing a Dream lock exits as not saved without a retryable error', async t => {
+	const { tryDirectoryLock } = await import('../lib/filesystem.js');
+	const { host } = await dreamHost(t);
+	const before = await index(host);
+	await host.turn({ modelSelection });
+	const root = dirname(await host.memoryDir());
+	const answer = await tryDirectoryLock(root, () => changeDate(host, 25));
+	assert.match(answer, /^Not saved.*busy.*Do not retry/u);
+	assert.equal(await index(host), before);
+	assert.equal((await panelData(host)).canRetry, false);
+	assert.equal(host.requests.length, 0);
+});
+
+test('passive reading leaves a committed intent alone, an explicit owner retry replays it exactly once', async t => {
+	const { commit, change, INTENT, STATE, withProject } = await import('../lib/transactions.js');
+	const { host } = await dreamHost(t);
+	const root = dirname(await host.memoryDir());
+	const old = await readFile(join(root, STATE), 'utf8');
+	const next = JSON.stringify({ ...JSON.parse(old), store_revision: 44 });
+	await assert.rejects(withProject({ projectDir: root }, undefined, () =>
+		commit(root, [change(STATE, old, next)], undefined, { onPublished() { throw Error('crash'); } })), /crash/u);
+	const preview = await panelData(host);
+	assert.equal(preview.migration.issue, 'recovery');
+	assert.equal(await readFile(join(root, STATE), 'utf8'), old);
+	assert.ok(await readFile(join(root, INTENT)));
+	const { id } = preview.migration;
+	await post(host, 'retry-migration', { id: '1'.repeat(64) }, 409);
+	assert.ok((await post(host, 'retry-migration', { id })).migrated);
+	await absent(join(root, INTENT));
+	assert.equal(await readFile(join(root, STATE), 'utf8'), next);
+	await post(host, 'retry-migration', { id }, 409);
 });

@@ -25,6 +25,20 @@ CI 在 Windows 和 Ubuntu 执行测试与打包检查。文件系统测试会使
 
 如要单独核验大库边界，在至少有 3 GiB 可用空间的临时卷上运行 `DSH_TEST_LARGE_UPGRADE=1 node --test --test-name-pattern="full legacy byte budget" test/upgrade.test.mjs`。此用例生成 16,382 项旧资料和总计 512 MiB 的原件，核验迁移、回退、重迁与三份独立 ZIP。默认测试不生成这批大文件。
 
+### AutoDream 与用量统计
+
+在独立的临时工作区中测试。`fixtures/v09/` 只包含合成数据。下列命令不会连接模型或读取真实记忆。
+
+```bash
+node --test test/dream*.test.mjs test/usage.test.mjs test/client.test.mjs
+node scripts/evaluate-dream.mjs
+DSH_TEST_DREAM_PRESSURE=1 node --test --test-name-pattern="foreground acceptance latency" test/plugin.test.mjs
+```
+
+调度测试通过可控时钟检查 10 分钟空闲、12 小时间隔、内容变化和手动绕过范围。存储测试覆盖归档和撤销交错、临时队列、最终发布点和原件恢复。压力测试记录接收输入和进入下一步的 p50、p95、最大耗时。各阻塞点只在前台返回后释放。额外设置 `DSH_TEST_DREAM_HOLD=1` 会让每种故障的第一例继续挂起整整 60 秒，合计多用约 5 分钟。
+
+`evaluate-dream.mjs` 使用总会赞成归档的模拟模型，检查五类候选的本地保护。结果只能说明程序如何处理这批合成数据。发布前另在隔离环境用目标模型验证中英文正反例和独立盲测集，记录误归档、漏处理、范围错误、丢失限定词、调用和用量。不要使用真实用户的记忆库做测试。
+
 ### 单独评估语义识别
 
 `node scripts/evaluate-memory.mjs tmp/semantic` 会在本地生成 33 组中文问答、3,000 条内存中的模拟记录和独立的预期结果。脚本不会联网。分别将 `cases.txt` 和 `long.txt` 作为两个独立的无工具请求，仅将含 `response` 字符串的 JSON 结果保存为 `cases.json` 和 `long.json`。用 `node scripts/evaluate-memory.mjs tmp/semantic --score` 核对输入并记录漏记、误记和冲突统计。批量合成样本不能代表某个项目的实际识别率。

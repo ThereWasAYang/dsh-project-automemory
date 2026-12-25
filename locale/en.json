@@ -1,9 +1,12 @@
 {
   "meta": {
     "title": "Project Memory",
-    "description": "Search project notes by category. Browse recent memories, undo corrections and check extraction usage."
+    "description": "Search, review and correct workspace memories. AutoDream organizes notes during idle time by default. Track plugin token usage by workspace."
   },
   "config": {
+    "autoDream": "Idle cleanup is on by default. It may send saved notes from other sessions in this workspace to the chosen provider and consume additional tokens.",
+    "dreamProvider": "Dream provider ID. Leave both fields empty to follow automatic memory.",
+    "dreamModel": "Dream model ID. Only saved DSH provider and model pairs can be used.",
     "autoExtract": "Review proposed saves and extract facts after completed turns. Multiple model requests may incur charges. Disable for local checks only.",
     "extractProvider": "Dedicated extraction provider ID. Leave both IDs blank to follow each session for extraction and review.",
     "extractModel": "Dedicated model ID for the selected provider. A partial pair suspends extraction and review.",

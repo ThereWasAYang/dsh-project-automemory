@@ -28,7 +28,9 @@ import { memoryPathParts } from './lib/paths.js';
 import { ownerLocation } from './lib/workspace-store.js';
 import { installUpgrades } from './lib/upgrade.js';
 import { projectReminder, retireReminder } from './lib/context.js';
-import { installAutoExtraction } from './lib/extract.js';
+import { installAutoExtraction, askDream, optsOut } from './lib/extract.js';
+import { createAutoDream } from './lib/dream.js';
+import { createUsageLedger } from './lib/usage.js';
 import { createExtractionUsage } from './lib/extraction-usage.js';
 import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
 import { createReplacements } from './lib/replacements.js';
@@ -40,6 +42,7 @@ export const name = 'project-memory';
 export const inject = ['tools', 'workingDirectory'];
 
 const DEFAULT_EXTRACT_TIMEOUT_MS = 20000;
+const DEFAULT_AUTO_DREAM = true;
 const DEFAULT_EXTRACT_FIELD_BYTES = 4 * 1024;
 const DEFAULT_RECENT_COUNT = 5;
 const DEFAULT_RECENT_LIMIT = 10;
@@ -59,6 +62,11 @@ export const Config = z.object({
   autoExtract: z.boolean().default(true).volatile(),
   extractProvider: z.string().pattern(routeId).default('').volatile(),
   extractModel: z.string().pattern(routeId).default('').volatile(),
+  // Validate these optional inputs independently below. Hand-edited YAML
+  // must not take the memory tool or normal extraction down with Dream.
+  autoDream: z.any().default(DEFAULT_AUTO_DREAM).volatile(),
+  dreamProvider: z.any().default('').volatile(),
+  dreamModel: z.any().default('').volatile(),
   maxExtractUserBytes: byteBudget(1, DEFAULT_EXTRACT_FIELD_BYTES),
   maxExtractAnswerBytes: byteBudget(1, DEFAULT_EXTRACT_FIELD_BYTES),
   autoExtractTimeoutMs: z.number().min(1).max(MAX_TIMEOUT_MS).step(1).default(DEFAULT_EXTRACT_TIMEOUT_MS).volatile(),
@@ -118,7 +126,9 @@ function resolveRuntimeConfig(rowConfig) {
   // but never fill in its missing half from a different provider.
   const extractionDisabled = !autoExtract ? 'off' : !maxBytes ? 'loading-off'
     : Boolean(extractProvider) !== Boolean(extractModel) ? 'route-incomplete' : undefined;
+  const dream = resolveDream(rowConfig, { autoExtract, maxBytes, extractProvider, extractModel, autoExtractTimeoutMs });
   return {
+    dream,
     maxBytes,
     extractionDisabled,
     autoExtract: !extractionDisabled,
@@ -134,6 +144,19 @@ function resolveRuntimeConfig(rowConfig) {
   };
 }
 
+function resolveDream(row = {}, { autoExtract, maxBytes, extractProvider, extractModel, autoExtractTimeoutMs }) {
+  const { autoDream = DEFAULT_AUTO_DREAM } = row;
+  if (autoDream !== true) return { disabled: autoDream === false ? 'off' : 'config-invalid' };
+  if (!autoExtract || !maxBytes) return { disabled: 'privacy' };
+  const { dreamProvider = '', dreamModel = '' } = row;
+  if (![dreamProvider, dreamModel].every(s => typeof s === 'string' && routeId.test(s) && s === s.trim()))
+    return { disabled: 'config-invalid' };
+  const independent = !!(dreamProvider || dreamModel);
+  const provider = independent ? dreamProvider : extractProvider;
+  const model = independent ? dreamModel : extractModel;
+  if (!!provider !== !!model) return { disabled: 'config-invalid' };
+  return { provider, model, timeout: autoExtractTimeoutMs };
+}
 
 /**
  * Register the memory tool and the per-turn memory loader.
@@ -144,12 +167,24 @@ export function apply(ctx, rowConfig) {
   // A disposed DSH session can be reopened. Keep its pause across detach
   // and reconfiguration until the owner resumes it or the plugin unloads.
   const paused = new Set();
-  const usage = createExtractionUsage();
+  const ledger = createUsageLedger(resolveDshHome(), {
+    registry: () => ctx.get?.('workspaceRegistry')?.list(),
+    profileDir: ctx.get?.('profileContext')?.dir,
+  });
+  const usage = createExtractionUsage(ledger);
   const replacements = createReplacements();
+  function installDream(settings) {
+    if (ctx.get?.('profileContext')?.name !== 'web') return;
+    const dream = createAutoDream(ctx, settings, { paused, replacements, usage, optsOut, ask: askDream });
+    ctx.effect(() => dream.close, 'project-memory.autodream');
+    return dream;
+  }
   // Direct embedders can supply plain values. The DSH Loader supplies live
   // references and keeps this parent mounted when a settings page saves.
   if (typeof rowConfig?.autoExtract?.get !== 'function') {
-    activate(ctx, resolveRuntimeConfig(rowConfig), paused, usage, replacements);
+    const settings = resolveRuntimeConfig(rowConfig);
+    activate(ctx, settings, paused, usage, replacements, installDream(settings));
+    ctx.effect(() => ledger.close, 'project-memory.usage');
     ctx.effect(() => replacements.close, 'project-memory.replacements');
     return;
   }
@@ -167,6 +202,8 @@ export function apply(ctx, rowConfig) {
   // Replace tools, listeners and pending work as one Cordis child. A turn
   // must not combine an old project's input with a new provider or index.
   let applied = resolve();
+  const dream = installDream(applied);
+  ctx.effect(() => ledger.close, 'project-memory.usage');
   const namespace = ctx.fiber.entry?.options.id;
   const display = {
     get values() { return applied.display; },
@@ -183,17 +220,18 @@ export function apply(ctx, rowConfig) {
     },
   };
   const runtime = ctx.plugin({ name: 'project-memory-runtime', inject,
-    apply: (scope, config) => activate(scope, config, paused, usage, replacements, display) }, applied);
+    apply: (scope, config) => activate(scope, config, paused, usage, replacements, dream, display) }, applied);
   // This belongs to the parent. A settings reload is not owner consent.
   ctx.effect(() => replacements.close, 'project-memory.replacements');
   let updates = Promise.resolve();
   // Positive values of the legacy byte budget all mean "preload on".
-  const runtimeOptions = ({ display, maxBytes, ...rest }) => ({ ...rest, preload: maxBytes > 0 });
+  const runtimeOptions = ({ display, dream, maxBytes, ...rest }) => ({ ...rest, preload: maxBytes > 0 });
   ctx.on('loader/volatile-update', () => {
     // The Loader emits to this fiber only. Serialize restarts, including
     // synchronous validation and update errors, without persisting twice.
     updates = updates.then(async () => {
       const next = resolve();
+      dream?.configure(next.dream);
       // Paging preferences must not cancel work, erase notices or drop undo.
       if (!isDeepStrictEqual(runtimeOptions(next), runtimeOptions(applied))) await runtime.update(next, true);
       applied = next;
@@ -235,12 +273,13 @@ async function preload(ctx, config, session, modelSelection, parent, accepts) {
   }
 }
 
-function activate(ctx, settings, paused, usage, replacements, display = { values: settings.display, writable: false }) {
-  const config = { ...settings, replacements };
+function activate(ctx, settings, paused, usage, replacements, dream, display = { values: settings.display, writable: false }) {
+  const config = { ...settings, replacements, autoDream: dream };
   config.upgrades = installUpgrades(ctx, config);
   const pending = new Map();
   const notices = new WeakMap();
   const extraction = installAutoExtraction(ctx, config, pending, notices, paused, usage);
+  dream?.attach(extraction.activity);
   ctx.effect(() => ctx.tools.register(createMemoryTool({
     ctx, config, extraction,
   })), 'project-memory.tool');

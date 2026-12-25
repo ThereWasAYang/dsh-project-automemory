@@ -284,6 +284,7 @@ test('the folder POST is cancelled on unmount and a late response cannot update 
 });
 
 const base = {
+	autoDream: true, dreamProvider: '', dreamModel: '',
 	autoExtract: true, extractProvider: '', extractModel: '', autoExtractTimeoutMs: 20000,
 	maxExtractUserBytes: 4096, maxExtractAnswerBytes: 4096,
 	maxBytes: 16384, recentMemoryLimit: 10, recentMemoryCount: 5,
@@ -309,7 +310,7 @@ test('localized settings support a preload switch, staged edits and a direct res
 		state, mutate: async (ops, revision) => { calls.push(JSON.parse(JSON.stringify({ ops, revision }))); return true; },
 	} });
 	const mount = client.mount();
-	const render = () => mount(view).children.at(-1);
+	const render = () => mount(view).children.at(-1).children[0];
 	function nodes(node) {
 		return node?.children ? [node, ...node.children.flat().flatMap(nodes)] : [];
 	}
@@ -319,7 +320,7 @@ test('localized settings support a preload switch, staged edits and a direct res
 	const change = (key, value) => control(key).onChange({ target: { value } });
 	assert.equal(nodes(render()).find(node => node.children.includes(t('reset'))).props.disabled, true,
 		'an old positive maxBytes value is already the default preload behavior');
-	for (const name of Object.keys(base).filter(key => !['extractProvider', 'extractModel','maxBytes'].includes(key))) assert.ok(control(name));
+	for (const name of Object.keys(base).filter(key => !['extractProvider', 'extractModel', 'dreamProvider', 'dreamModel', 'maxBytes'].includes(key))) assert.ok(control(name));
 	assert.ok(!nodes(render()).some(node => node.type === 'select'));
 	assert.equal(control('autoExtract')['aria-describedby'], 'test-autoExtract');
 	for (const key of ['maxExtractUserBytes', 'maxExtractAnswerBytes']) {
@@ -437,6 +438,11 @@ async function mountedClient(context, fetch, primitives, catalog = async () => (
 		return active.hooks[index] ??= create();
 	}
 	const { slots, dictionaries } = await browser({
+		useSyncExternalStore(subscribe, get) {
+			const effect = slot(() => ({}));
+			if (!effect.dispose) active.effects.push(() => { effect.dispose = subscribe(() => {}); });
+			return get();
+		},
 		useState(initial) {
 			const state = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }));
 			return [state.value, next => { state.value = typeof next === 'function' ? next(state.value) : next; }];
@@ -449,7 +455,7 @@ async function mountedClient(context, fetch, primitives, catalog = async () => (
 			active.effects.push(() => { effect.dispose?.(); effect.dispose = fn(); });
 		},
 	}, {
-		fetch, AbortController, document: target, window: target, localStorage:extras.storage,navigator,
+		fetch, AbortController, TextDecoder, document: target, window: target, localStorage:extras.storage,navigator,
 		setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
 		clearTimeout: fn => timers.delete(fn),
 	}, primitives, { remote: { models: { catalog }, $on: on, pluginManager:extras.api }, on, get:extras.get });
@@ -523,7 +529,7 @@ async function settingsClient(context, initial = {}, inherited = base) {
 	};
 	const view = component({ view: 'page', t: key => key, form });
 	const mount = client.mount();
-	const render = () => mount(view).children.at(-1);
+	const render = () => mount(view).children.at(-1).children[0];
 	const field = key => descendants(render()).find(node => node.props?.['aria-label'] === key);
 	const choose = (key, value) => field(key).props.onChange({ target: { value } });
 	const button = key => findButton(render(), key)?.props.onClick();
@@ -531,6 +537,8 @@ async function settingsClient(context, initial = {}, inherited = base) {
 	await settle();
 	return {
 		render, button, field, choose, state, mutations, form, subscriptions: client.subscriptions,
+		tree: () => mount(view),
+		tab: key => findButton(mount(view), key)?.props.onClick(),
 		warning: code => descendants(render()).some(child => child.props?.code === code),
 		save: () => render().props.onSave(),
 		get reads() { return reads; }, set source(value) { source = value; },
@@ -646,6 +654,7 @@ test('partial, removed and inherited model pairs remain visible until explicitly
 test('one click restores all shipped defaults even with a custom parent, a broken route and invalid drafts', async context => {
 	const inherited = {
 		autoExtract: false, extractProvider: 'removed', extractModel: 'missing',
+		autoDream: false, dreamProvider: 'removed', dreamModel: 'missing',
 		maxExtractUserBytes: 8192, maxExtractAnswerBytes: 128, autoExtractTimeoutMs: 1,
 		maxBytes: 0, recentMemoryLimit: 21, recentMemoryCount: 9,
 		indexFile: 'OLD.md',
@@ -676,6 +685,8 @@ test('one click restores all shipped defaults even with a custom parent, a broke
 	assert.equal(ui.render().props.state.dirty, false);
 	assert.equal(ui.field('separateModel').props['aria-checked'], false);
 	assert.equal(ui.field('autoExtract').props['aria-checked'], true);
+	assert.equal(ui.field('autoDream').props['aria-checked'], true);
+	assert.equal(ui.field('dreamSeparate').props['aria-checked'], false);
 	assert.equal(ui.field('autoLoad').props['aria-checked'], true);
 	assert.equal(findButton(ui.render(), 'discard'), undefined);
 	assert.equal(findButton(ui.render(), 'reset').props.disabled, true);
@@ -1947,4 +1958,175 @@ test('an unresolved library never leaves old notes visible, and a late registry 
 	assert.equal(panel(), null);
 	await settle();
 	assert.match(JSON.stringify(panel()), /protected/u);
+});
+
+test('Dream defaults on, keeps a saved opt-out across unrelated edits and resets to inheritance', async t => {
+	const ui = await settingsClient(t);
+	assert.equal(ui.field('autoDream').props['aria-checked'], true);
+	assert.equal(ui.field('dreamSeparate').props['aria-checked'], false);
+	assert.equal(ui.reads, 0);
+	assert.equal(ui.render().props.state.dirty, false);
+	ui.button('autoDream');
+	await ui.save();
+	assert.deepEqual(ui.state.user, { autoDream: false });
+	const reopened = await settingsClient(t, ui.state.user);
+	assert.equal(reopened.field('autoDream').props['aria-checked'], false);
+	assert.equal(reopened.field('dreamSeparate'), undefined);
+	reopened.choose('recentMemoryLimit', '12');
+	await reopened.save();
+	assert.equal(reopened.state.user.autoDream, false);
+	await reopened.button('reset');
+	assert.deepEqual(reopened.state.user, {});
+	assert.equal(reopened.field('autoDream').props['aria-checked'], true);
+	assert.equal(reopened.field('dreamSeparate').props['aria-checked'], false);
+});
+
+test('the Dream picker shares one routed catalog, keeps drafts across tabs and never mixes provider pairs', async t => {
+	const ui = await settingsClient(t);
+	assert.equal(ui.field('dreamSeparate').props['aria-checked'], false);
+	assert.equal(ui.reads, 0);
+	ui.button('dreamSeparate');
+	ui.render();
+	await settle();
+	assert.equal(ui.render().props.state.invalid, true);
+	assert.equal(ui.field('dreamProvider').type, 'select');
+	ui.choose('dreamProvider', 'probe');
+	assert.equal(ui.field('dreamProvider').props.value, '');
+	ui.choose('dreamProvider', 'one');
+	ui.choose('dreamModel', 'shared');
+	ui.button('separateModel');
+	ui.choose('extractProvider', 'one');
+	ui.choose('extractModel', 'only-one');
+	ui.choose('dreamProvider', 'two');
+	assert.equal(ui.field('dreamModel').props.value, '');
+	assert.equal(ui.field('extractModel').props.value, 'only-one');
+	ui.choose('dreamModel', 'shared');
+	ui.tab('usageTab');
+	assert.equal(ui.tree().children.at(-1).props.hidden, true);
+	ui.tab('configTab');
+	assert.equal(ui.tree().children.at(-1).props.hidden, false);
+	assert.equal(ui.field('dreamModel').props.value, 'shared');
+	assert.equal(ui.reads, 1);
+	await ui.save();
+	assert.equal(ui.reads, 2);
+	assert.equal(ui.mutations.length, 1);
+	assert.deepEqual(ui.state.user, { extractProvider: 'one', extractModel: 'only-one',
+		dreamProvider: 'two', dreamModel: 'shared' });
+	ui.button('autoDream');
+	await ui.save();
+	assert.equal(ui.state.value.dreamProvider, 'two');
+	assert.equal(ui.state.value.dreamModel, 'shared');
+	ui.button('autoDream');
+	ui.button('dreamSeparate');
+	await ui.save();
+	assert.equal(ui.state.value.dreamProvider, '');
+	assert.equal(ui.state.value.dreamModel, '');
+	assert.equal(ui.state.value.extractModel, 'only-one');
+});
+
+test('old Hosts do not receive new keys and missing routes do not prevent turning Dream off', async t => {
+	const { autoDream, dreamModel, dreamProvider, ...older } = base;
+	const old = await settingsClient(t, {}, older);
+	assert.equal(old.field('autoDream'), undefined);
+	assert.equal(findButton(old.tree(), 'usageTab'), undefined);
+	old.choose('recentMemoryLimit', '20');
+	await old.save();
+	assert.deepEqual(old.state.user, { recentMemoryLimit: 20 });
+	const broken = await settingsClient(t, { autoDream: true, dreamProvider: 'removed', dreamModel: 'deleted' });
+	broken.source = new Error('offline');
+	broken.button('autoDream');
+	await broken.save();
+	assert.equal(broken.state.value.autoDream, false);
+	assert.equal(broken.state.value.dreamProvider, 'removed');
+	broken.button('autoDream');
+	await broken.save();
+	assert.equal(broken.state.value.autoDream, false);
+});
+
+test('Dream uses the footer extension and the conversation metrics row, leaving correction hints independent', async () => {
+	const client = await browser();
+	assert.equal(client.slots.get('conversation.composer.dock').options.order, 2);
+	assert.ok(client.slots.has('conversation.input.dock'));
+	assert.ok(client.slots.has('sidebar.footer.action'));
+	assert.equal(client.dictionaries.en.dreamStart, 'Organize this workspace now');
+	assert.equal(client.dictionaries.zh.dreamStart, '立即整理当前工作区');
+});
+
+test('inherited Dream is clean, toggling before save preserves a draft, discard clears it and malformed YAML is visible', async t => {
+	const ui = await settingsClient(t, { autoDream: true });
+	ui.button('dreamSeparate');
+	ui.render();
+	await settle();
+	ui.choose('dreamProvider', 'one');
+	assert.equal(ui.field('dreamProvider').props.value, 'one');
+	ui.button('dreamSeparate');
+	assert.equal(ui.render().props.state.dirty, false);
+	assert.equal(findButton(ui.render(), 'discard'), undefined);
+	ui.button('dreamSeparate');
+	ui.render();
+	await settle();
+	assert.equal(ui.field('dreamProvider').props.value, 'one');
+	ui.render().props.onDiscard();
+	ui.button('dreamSeparate');
+	ui.render();
+	await settle();
+	assert.equal(ui.field('dreamProvider').props.value, '');
+	const damaged = await settingsClient(t, { autoDream: 'yes', dreamProvider: null });
+	assert.match(JSON.stringify(damaged.tree()), /dream-config-invalid/u);
+	assert.equal(damaged.field('autoDream').props['aria-checked'], false);
+});
+
+test('an initial failed status retries and healthy stream rotation never hides the active sidebar badge', async t => {
+	let reads = 0, streams = 0;
+	const live = { seq: 1, hostInstance: 'host', enabled: true, runs: [{ name: 'shop', runId: 'r' }], nextPollMs: 1000 };
+	const ui = await mountedClient(t, async path => {
+		if (path.endsWith('dream-events')) {
+			streams++;
+			return new Response(': keepalive\n\ndata: {"seq":1,"hostInstance":"host"}\n\n');
+		}
+		if (++reads === 1) throw Error('network');
+		return Response.json(live);
+	});
+	const render = ui.mount('sidebar.footer.action');
+	assert.equal(render(), null);
+	await settle();
+	await ui.tick(1000);
+	await settle();
+	assert.ok(findButton(render(), 'shop · dreaming'));
+	assert.equal(reads, 2);
+	assert.equal(streams, 1);
+	await ui.tick(150);
+	await settle();
+	assert.ok(findButton(render(), 'shop · dreaming'));
+	assert.equal(reads, 2);
+	assert.equal(streams, 2);
+});
+
+test('two conversation docks share one status stream, including multiple subscribers for the same session', async t => {
+	let streamCount = 0, batches = 0;
+	const ui = await mountedClient(t, async path => {
+		if (path.endsWith('dream-events')) {
+			streamCount++;
+			return new Response(new ReadableStream({ start() {} }));
+		}
+		const query = new URL(path, 'https://localhost/').searchParams;
+		const data = { hostInstance: 'host', seq: 1, enabled: true, runs: [{ runId: 'one', name: 'shop' }] };
+		const view = sessionId => ({ sessionId, current: { runId: 'one' }, workspaceRef: 'w1' });
+		if (query.has('sessions')) {
+			batches++;
+			return Response.json({ ...data, views: JSON.parse(query.get('sessions')).map(view) });
+		}
+		return Response.json({ ...data, ...(query.has('sessionId') && view(query.get('sessionId'))) });
+	});
+	const dock = ui.slots.get('conversation.composer.dock').component;
+	const sessions = ['s1', 's2', 's1'].map(sessionId => {
+		const render = ui.mount();
+		const root = dock({ sessionId, useSession: read => read({ running: false }), t: key => key });
+		render(root);
+		return () => render(root);
+	});
+	await settle();
+	for (const render of sessions) assert.ok(findButton(render(), 'shop · dreaming'));
+	assert.equal(streamCount, 1);
+	assert.equal(batches, 1);
 });

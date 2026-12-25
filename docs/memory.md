@@ -29,6 +29,12 @@ Up to **256 valid index entries** load in file order, each containing just a des
 
 Expand **Extraction usage** for auxiliary calls, input, cache reads, hit rate and output in this session. The weighted rate includes calls reporting both input and cache data. Partial data is marked. Pausing applies to one session. Resuming starts with the next turn. Usage covers the latest 1,024 sessions with calls. Active requests are retained until completion. Clearing statistics leaves pause choices intact. Reloading the plugin clears in-memory statistics and undo history.
 
+## Dream history
+
+Select **Dream history** under **Project memory** in the Session panel. Choose a group to inspect the original, reason and expiry. **Restore original** gives you a choice to cancel or restore just that group. Restoration protects the recovered version. You have 30 days, even after new turns, Host restarts or disabling AutoDream. Deletion, changes to the retained version, pending conflicts, an occupied path, an oversized result or a failed integrity check can prevent restoration.
+
+Archived originals live under `backups/dsh-project-automemory/<library>/dream/` in the DSH home. Schedules and usage are stored separately in `.project-memory/`. Usage logs contain opaque identifiers and metering fields such as purpose, times and counts. See [eligibility and usage filters](configuration.md#autodream).
+
 ## Notices and undo
 
 Suppose you say “Zhang San likes fish” and later correct it to “I was mistaken. Zhang San actually likes lamb.” Once the correction is identified, the saved note changes to lamb immediately. A non-blocking notice remains beside the input even if you close the panel, reload the page, switch sessions or pause extraction. Choose **Compare details** to see the original and updated bodies.

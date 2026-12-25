@@ -24,6 +24,30 @@ The menus use the currently selectable DSH catalog. They exclude gateway probes 
 
 Existing `extractProvider` and `extractModel` settings are retained. A partial pair suspends background calls until you complete it or turn off the dedicated model. A removed selection causes extraction to skip the request and display a notice. The plugin checks the pair when you enable or change a dedicated model, resume automatic extraction in settings, and before each dedicated request. It never silently switches providers. If the catalog is unavailable, you can still turn off extraction or change budgets while keeping the existing pair.
 
+### Reasoning effort
+
+Extraction, pre-save review and both Dream checks use the same policy. Following a session inherits its provider and model only. The plugin has no separate effort setting and does not copy the chat's selected effort.
+
+The plugin picks the first supported ID in the order `none`, `minimal`, `low`. If none of those appear, it uses the first effort in the model's list. For example, a model offering only `high` followed by `max` gets `high`. When no levels are advertised, the plugin omits `reasoningEffort`. The DSH adapter and provider determine how the request runs.
+
+## AutoDream
+
+**Organize memory when idle** is on by default for the profile's Web workspaces. Upgrades use the new default when `autoDream` is missing and preserve an explicit `false`. Cleanup can consume additional tokens. You can turn it off in plugin settings. After an eligible user task completes, an automatic run requires all three conditions.
+
+- All sessions, queued input, approvals, jobs and memory operations in this workspace have been idle for at least 10 minutes.
+- The previous run ended at least 12 hours ago, including manual, interrupted, failed and unchanged runs. The two timers run concurrently.
+- The library contains saved notes and its index or note bytes differ from the last successful result. An existing nonempty library is eligible on first use. Timestamps, draft decisions, code and `AGENTS.md` alone do not qualify. Continuous idle time never repeats a run.
+
+For a manual run open **Session panel → Project memory → Dream history → ···**. This skips both timers and the change check. A busy workspace shows the reason and does not queue a request. Sending a message or starting a task stops the run. Switching pages, viewing history or typing a draft leaves it running. Look for `dreaming` beside the workspace name in the sidebar footer or in the conversation metrics row.
+
+Dream follows automatic memory by default. In session mode, automatic runs use the latest eligible task's model and manual runs use the source session's model. **Use a dedicated Dream model** limits the picker to saved DSH routes. Turning that switch off and saving clears the pair. Turning off cleanup alone preserves it. Disabling extraction or automatic loading pauses Dream. Check whether the selected provider may receive saved notes from other sessions in this workspace and relevant rules or declarations. See [what Dream checks](extraction.md#autodream).
+
+## Usage
+
+Open **Usage** in plugin settings, even with Dream disabled. Choose a rolling 1 hour, 24 hours, 7 days or 30 days. View all plugin calls, automatic memory or Dream. Compare workspaces and select one to drill down. Calls without a registered workspace appear under **Unassigned**. Tracking starts with this version and uses the dispatch time.
+
+Input includes cache reads and writes. Output includes reasoning. Total-only counts appear as **Unsplit**. Incomplete reports are identified separately. The hit rate uses only requests reporting both input and cache reads. Chat, preloading and local work are excluded. Each extraction batch, supplement, retry, initial check and verification counts separately. The Session panel still reports only automatic memory usage in that session during the current Host lifetime.
+
 ## Extraction limits
 
 Under **Extraction and privacy**, set the **User input limit per turn** and **Final reply limit** independently. Both default to **4 KiB (4096 UTF-8 bytes)**. Use a positive whole number of bytes. For example, enter `8192` for 8 KiB. **Raising either limit may increase token usage and latency.**
@@ -36,7 +60,7 @@ If the user input exceeds its limit, extraction skips the turn. If only the fina
 - **Discard changes** drops the draft. If another window has saved changes, discard the outdated draft and check the latest values.
 - **Restore defaults** at the top of the page applies the plugin’s built-in settings immediately. You can use it even with invalid edits or a missing extraction model. A successful reset discards the draft. No additional save is needed. Saved memories, pending decisions, backups and other plugins are unaffected.
 
-Restoring defaults enables preloading and automatic extraction, follows the session model, and sets both input limits to 4 KiB. Check who receives your data before resetting. A paused session stays paused. The plugin removes local overrides whenever that restores the default. If a parent layer supplies a custom value, it sets the built-in value in the current layer. A read-only page cannot apply changes. If a newer revision exists, discard your outdated draft and check the current values first.
+Restoring defaults enables preloading, automatic extraction and idle cleanup. Both dedicated model switches return to off. Extraction follows the session model and Dream follows extraction. Both input limits return to 4 KiB. Check who receives your data before resetting. A paused session stays paused. The plugin removes local overrides whenever that restores the default. If a parent layer supplies a custom value, it sets the built-in value in the current layer. A read-only page cannot apply changes. If a newer revision exists, discard your outdated draft and check the current values first.
 
 ## Full configuration
 
@@ -49,6 +73,9 @@ You can also edit `cordis.patch.yml` in the active profile. These are the defaul
     autoExtract: true
     extractProvider: ''
     extractModel: ''
+    autoDream: true
+    dreamProvider: ''
+    dreamModel: ''
     maxExtractUserBytes: 4096
     maxExtractAnswerBytes: 4096
     autoExtractTimeoutMs: 20000
@@ -62,6 +89,8 @@ You can also edit `cordis.patch.yml` in the active profile. These are the defaul
 | --- | --- |
 | `autoExtract` | Controls automatic extraction and review before a proposed save. Loading and explicit saves remain available when off |
 | `extractProvider`, `extractModel` | Leave both empty to follow each session. A dedicated route needs a complete pair from the catalog |
+| `autoDream` | On by default. Disabling it stops automatic and manual runs. Restoration and usage remain available |
+| `dreamProvider`, `dreamModel` | Leave both empty to follow automatic memory. A dedicated route must be a saved DSH pair |
 | `maxExtractUserBytes` | Total user input per turn in UTF-8 bytes, minimum 1. Skip extraction if exceeded |
 | `maxExtractAnswerBytes` | Final reply in UTF-8 bytes, minimum 1. Omit the whole reply if exceeded |
 | `autoExtractTimeoutMs` | 1–2,147,483,647 milliseconds. Reasoning models get twice the value up to the same limit |

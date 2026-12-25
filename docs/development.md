@@ -25,6 +25,20 @@ Verify quiet completion, bounded retries, retirement of old multi-choice cards a
 
 For the optional storage boundary test, use a temporary volume with at least 3 GiB free. Run `DSH_TEST_LARGE_UPGRADE=1 node --test --test-name-pattern="full legacy byte budget" test/upgrade.test.mjs`. It creates 16,382 source entries totaling 512 MiB, upgrades, rolls back and migrates again, then checks all three ZIPs. Ordinary test runs omit this large fixture.
 
+### AutoDream and usage
+
+Use an isolated temporary workspace. The records in `fixtures/v09/` are synthetic. These checks require no model, credentials or personal memory.
+
+```bash
+node --test test/dream*.test.mjs test/usage.test.mjs test/client.test.mjs
+node scripts/evaluate-dream.mjs
+DSH_TEST_DREAM_PRESSURE=1 node --test --test-name-pattern="foreground acceptance latency" test/plugin.test.mjs
+```
+
+The scheduler tests use a controlled clock for the ten-minute idle period, twelve-hour interval, changed memory and manual exemptions. Storage tests exercise interleaved restores and ordinary undo, pending decisions and the commit boundary. The latency diagnostic reports p50, p95 and worst-case input and next-step latency. It holds each simulated blocker until the foreground returns. Also set `DSH_TEST_DREAM_HOLD=1` to keep the first blocker of each kind pending for a further 60 seconds. This adds about five minutes.
+
+`evaluate-dream.mjs` simulates a model that always agrees to archive. It tests local guards for five relations. Before release, measure real model behavior on positive and negative cases in both languages and an independent blind set. Report mistaken archives, missed cases, scope errors, lost qualifiers, calls and tokens. Keep user libraries out of those tests.
+
 ### Evaluate recognition separately
 
 Run `node scripts/evaluate-memory.mjs tmp/semantic` to generate 33 Chinese examples, 3,000 synthetic records in memory and a separate answer key. The script runs offline. Submit only `cases.txt` and `long.txt` as independent tool-free requests. Save each result as JSON containing a `response` string in `cases.json` and `long.json`. Use `node scripts/evaluate-memory.mjs tmp/semantic --score` to check the inputs and score decisions and conflicts. Synthetic batch results do not predict accuracy for a particular project.

@@ -4,6 +4,8 @@
 
 ## 0.9.0 — Unreleased
 
+- [AutoDream](configuration.md#autodream) is on by default for new Web installations and upgraded profiles without an `autoDream` setting. Explicit opt-outs are preserved. Organize changed memories when idle or from Dream history. Configure a separate model, inspect progress, stop automatically on new work and restore archived originals for 30 days.
+- Compare automatic memory and Dream calls per workspace over rolling 1-hour, 24-hour, 7-day and 30-day windows.
 - Keep one library per DSH workspace across title and directory changes. Support DSH 0.3 and 0.4, including multi-directory environments. Match unambiguous legacy libraries in place and preserve existing backups.
 - Browse the latest 10 memories by default. Set the total separately from the page size, which now stays in sync between the Session panel and configuration.
 - Every memory file, including the index, has a fixed 64 KiB limit. The prompts ask for concise notes.
