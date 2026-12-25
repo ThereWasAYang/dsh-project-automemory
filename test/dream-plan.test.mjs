@@ -65,6 +65,56 @@ test('native same-field duplicates are local only, other equivalents require a r
 	assert.equal((await run(pair, req => req.operation === 'judge' ? yes(req) : '{"relation":"unknown"}')).plans.length, 0);
 });
 
+test('similar wording never sends different regions, obligations, actions or literals for deduplication', async () => {
+	for (const pair of [
+		['数据周报按华东区域统一汇总。', '数据周报按华南区域统一汇总。'],
+		['每台机柜都需要登记运输批号。', '每台机柜都无需登记运输批号。'],
+		['月度审计应当保留全部完整记录。', '月度审计应当删除全部完整记录。'],
+		['Package label is 04.2.', 'Package label is 042.'],
+		['Run git add .', 'Run git add'],
+		['Use the literal Hello!', 'Use the literal Hello'],
+	]) {
+		for (const notes of [pair, [...pair].reverse()]) {
+			const result = await run(notes);
+			assert.equal(result.calls.length, 0);
+			assert.equal(result.plans.length, 0);
+		}
+	}
+});
+
+test('each Dream prompt offers complete, current output choices without biasing which member to archive', async t => {
+	const root = await directory(t);
+	await writeFile(join(root, 'AGENTS.md'), rule);
+	await writeFile(join(root, 'package.json'), '{"packageManager":"pnpm@9.1.2"}');
+	const claim = '根目录package.json当前声明为npm。';
+	const prior = evidenceFor({ root, at: at - 43200000, signal });
+	await prior.candidate(make([claim]).items[0]);
+	const options = { root, session: instructions([entry]), prior: prior.observations };
+	for (const notes of [
+		[sample, sample.text.slice(0, -1)],
+		['首批交付为周二。', '首批交付从周二改为周三。'],
+		['订单服务提交前一律运行 npm test。'],
+		[claim],
+		['只在 2026-12-20 北京时间当天临时走演练网关'],
+	]) {
+		const { calls } = await run(notes, yes, options);
+		assert.equal(calls.length, 2);
+		for (const req of calls) {
+			const { relation, materials } = JSON.parse(req.text);
+			const ids = materials.filter(m => m.id.startsWith('m')).map(m => m.id);
+			const evidence = materials.find(m => m.id.startsWith('e')).id;
+			const choices = req.system.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+			assert.deepEqual(choices.slice(0, 2), [{ relation: 'keep' }, { relation: 'unknown' }]);
+			assert.deepEqual(choices.slice(2), ids.map(retire => ({
+				relation, retire, survivor: ids.find(id => id !== retire) ?? null,
+				evidence: [evidence], sameScope: true, losesQualifier: false,
+			})));
+			for (const m of materials) if (m.text) assert.ok(!req.system.includes(m.text));
+		}
+		await assert.rejects(run(notes, req => JSON.stringify({ relation: JSON.parse(req.text).relation }), options), /response/u);
+	}
+});
+
 test('conflicts need an explicit correction, affinity, same source and ordered versions', async () => {
 	const notes = ['甲客户首批验收为25日。', '把甲客户首批验收从25日更正为27日。'];
 	const result = await run(notes);
@@ -72,6 +122,9 @@ test('conflicts need an explicit correction, affinity, same source and ordered v
 	assert.equal(result.plans[0].survivor.text, notes[1]);
 	for (const example of [[...notes].reverse(), [notes[0], '甲客户首批验收为27日。'], [notes[0], notes[1].replace('首批', '二批')],
 		['验收版本为1.2。', '把验收版本从12更正为13。'], ['发布标识为AA。', '把发布标识从aa更正为BB。'],
+		['讲座时间为周四。', '讲座时间从周四改为周六？'], ['版式为纵向。', '版式由纵向改为横向如果甲方同意。'],
+		['Release is on Friday.', 'Release changed from Friday to Monday pending approval.'],
+		['显示文字为Hello!。', '显示文字从Hello改为Hi。'],
 		[notes[0], { ...sample, text: notes[1], session_id: 's2' }], ['退款最多重试三次。', '仅沙箱退款最多重试三次。']])
 		assert.equal((await run(example)).calls.length, 0);
 });
