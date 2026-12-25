@@ -100,7 +100,11 @@ test('an immediate lock never joins or holds up the foreground chain', async t =
 test('Dream never follows unindexed, linked, missing or partially committed content', async t => {
 	const f = await fixture(t), book = await snapshot(f.loc);
 	const other = join(f.loc.memoryDir, 'project', 'foreign.md');
-	for (const create of [() => writeFile(other, 'x'), () => link(file(f, book.items[0]), other), () => symlink(f.path, other)]) {
+	for (const create of [
+		() => writeFile(other, 'x'),
+		() => link(file(f, book.items[0]), other),
+		() => symlink(f.path, other, process.platform === 'win32' ? 'junction' : 'dir'),
+	]) {
 		await create();
 		await assert.rejects(snapshot(f.loc));
 		await rm(other);
