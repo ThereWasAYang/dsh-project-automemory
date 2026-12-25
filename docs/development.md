@@ -15,7 +15,7 @@ npm run check:pack
 
 CI checks tests and package contents on Windows and Ubuntu. Filesystem tests use temporary directories, symlinks and concurrent writes. In an isolated copy with the matching DSH peer modules available, set `DSH_TEST_REAL_PEERS=1` and run `node --test test/plugin.test.mjs` to verify the real interfaces.
 
-`lib/workspace.js` verifies unique membership through `sessionIds` in `workspaceRegistry.list()` and, where available, `resolveBySession`. Web uses the workspace’s full `id`. DSH 0.3 exposes the main directory in `path`. DSH 0.4 selects it through `defaultEnvironmentId` and `environments`. CLI hosts without a registry use a verified local session path. Preloading waits at most 1.5 seconds. A late result must never start extraction or replace a subsequent snapshot.
+`lib/workspace.js` verifies unique membership through `sessionIds` in `workspaceRegistry.list()` and, where available, `resolveBySession`. Desktop (`desktop`) and Web (`web`) share a Web client but have distinct host profile names. Both use the full workspace `id` and defer memory access and unbound library upgrades until the registry is ready. DSH 0.3 exposes the main directory in `path`. DSH 0.4 selects it through `defaultEnvironmentId` and `environments`. CLI hosts without a registry use a verified local session path. Preloading waits at most 1.5 seconds. A late result must never start extraction or replace a subsequent snapshot.
 
 `lib/identity.js` validates identity files and portable directory names. `lib/workspace-store.js` locates an ID’s library and binds a unique legacy match in place. Acquire the `projects` lock before the individual project lock and recheck ownership before atomic publication. Polls and in-lock checks never allocate. Run `node --test test/workspace.test.mjs test/workspace-store.test.mjs test/plugin.test.mjs` for isolation with identical titles and folders, main-directory changes, legacy ownership, mid-turn session moves, ZIP rollback and concurrent allocation.
 
@@ -34,6 +34,8 @@ node --test test/dream*.test.mjs test/usage.test.mjs test/client.test.mjs
 node scripts/evaluate-dream.mjs
 DSH_TEST_DREAM_PRESSURE=1 node --test --test-name-pattern="foreground acceptance latency" test/plugin.test.mjs
 ```
+
+Verify DSH Desktop with an isolated `DSH_HOME` and a test model. Complete a task that saves a note and check the next automatic run in the cleanup history. In **Usage**, switch between all workspaces, one with requests and one without. Check that the totals follow the selection. Leave the workspace idle for ten minutes and verify the automatic run in history. Turn cleanup off and check that the workspace picker still works.
 
 The scheduler tests use a controlled clock for the ten-minute idle period, twelve-hour interval, changed memory and manual exemptions. Storage tests exercise interleaved restores and ordinary undo, pending decisions and the commit boundary. The latency diagnostic reports p50, p95 and worst-case input and next-step latency. It holds each simulated blocker until the foreground returns. Also set `DSH_TEST_DREAM_HOLD=1` to keep the first blocker of each kind pending for a further 60 seconds. This adds about five minutes.
 

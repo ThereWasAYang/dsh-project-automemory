@@ -12,7 +12,7 @@ import { backupDirectory, backupKey } from '../lib/backup.js';
 import { withDirectoryLock } from '../lib/filesystem.js';
 import { readIdentity, workspaceKey, workspaceSlugs } from '../lib/identity.js';
 import { encodeProjectSlug, migrationRegistry, resolveProjectLocation } from '../lib/paths.js';
-import { withProject } from '../lib/transactions.js';
+import { STATE, withProject } from '../lib/transactions.js';
 import { installUpgrades } from '../lib/upgrade.js';
 import { ownerLocation } from '../lib/workspace-store.js';
 import { panelWorkspace, sameLocation, sessionWorkspace, startupWorkspaces, turnWorkspace } from '../lib/workspace.js';
@@ -340,11 +340,14 @@ test('simultaneous processes allocate once by full ID even when titles disagree'
 	assert.equal((await readdir(projects)).length, 1);
 });
 
-test('late workspace registry registration upgrades a dormant library without replaying private data first', async t => {
+for (const profile of ['desktop', 'web']) test(profile + ' waits for the workspace registry before upgrading an unbound library', async t => {
 	const { ctx, services, home, legacy, first, locate } = await fixture(t);
+	services.profileContext.name = profile;
 	const { workspaceRegistry } = services;
 	delete services.workspaceRegistry;
 	const old = await legacy();
+	const index = join(old.dir, 'memory', 'MEMORY.md');
+	await writeFile(index, '- Project notes stay with this workspace.\n');
 	let ready, dispose;
 	ctx.inject = (keys, run) => { assert.deepEqual(keys, ['workspaceRegistry']); ready = run; };
 	ctx.effect = fn => { dispose = fn(); };
@@ -353,11 +356,14 @@ test('late workspace registry registration upgrades a dormant library without re
 	try {
 		await runtime.started;
 		assert.deepEqual(await json(old.file), old.record);
+		assert.equal(await readFile(index, 'utf8'), '- Project notes stay with this workspace.\n');
+		await missing(join(old.dir, STATE));
 		services.workspaceRegistry = workspaceRegistry;
 		ready();
 		await runtime.started;
 		assert.equal((await json(old.file)).workspaceId, first.id);
 		assert.equal((await locate()).projectDir, old.dir);
+		assert.ok(await stat(join(old.dir, STATE)));
 		const prior = await readIdentity(old.dir);
 		ready();
 		await runtime.started;

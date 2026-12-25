@@ -4,6 +4,8 @@
 
 ## 0.9.2 — Unreleased
 
+- **Fixed desktop usage and workspace filtering.** Versions 0.9.0 and 0.9.1 recorded desktop usage but could leave the page unavailable and the workspace picker disabled. Existing records within the retention window are visible after upgrading. Click the folder icon, text or arrow to switch workspaces. Usage stays available when idle cleanup is off.
+- **Fixed AutoDream startup on desktop.** Desktop now schedules cleanup according to your saved settings. Cleanup is on by default and can send saved notes from other sessions in the same workspace to the cleanup model, using extra tokens. After upgrading, complete an eligible task before the [idle and memory conditions](configuration.md#autodream) apply. An explicit off setting is preserved. When workspace ownership is uncertain, the plugin skips memory access and leaves unbound libraries untouched.
 - **Fixed a misleading correction notice for new notes.** If the assistant saves a preference and then fixes the wording in the same turn, the workspace panel shows one addition when the turn ends. Intermediate wording stays out of the original-versus-current comparison and no **Undo / Accept** card appears.
 - **Undo removes the entire addition.** Using **Undo latest update** on that addition removes the new note, even if the assistant changed its topic, category or details. Other notes stay intact. Corrections to existing memories still get a backup and their own controls.
 - **Checks and usage counts still apply.** A shared topic alone cannot merge independent facts. Each changed proposal still goes through validation. Retrying a failed check cannot overwrite a later refinement. Extraction statistics count actual model requests, so a single addition may involve multiple checks.

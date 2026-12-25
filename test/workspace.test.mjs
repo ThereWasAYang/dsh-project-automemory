@@ -51,9 +51,9 @@ test('the DSH workspace browser owns a session even when its header and current 
 	assert.equal(await sessionWorkspace(ctx, session), undefined, 'two conflicting memberships cannot authorize access');
 });
 
-test('ungrouped Web sessions stay unbound even if the shell happens to match a registered path', async t => {
+for (const name of ['desktop', 'web']) test('ungrouped ' + name + ' sessions stay unbound even if the shell matches a registered path', async t => {
 	const { child, session, signal, services, ctx } = await fixture(t);
-	services.profileContext = { name: 'web' };
+	services.profileContext = { name };
 	services.sessionQuery = { observeSession: () => ({ header: { cwd: child } }) };
 	for (const registry of [undefined, {}, { list() { throw Error('not ready'); } },
 		{ list: () => [{ path: child, sessionIds: [] }] }]) {

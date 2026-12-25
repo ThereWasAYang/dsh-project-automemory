@@ -23,7 +23,7 @@ import z from '@deepseek-ai/schemastery';
 import zh from './locale/zh.json' with { type: 'json' };
 import en from './locale/en.json' with { type: 'json' };
 import { createMemoryTool } from './lib/tool.js';
-import { sameLocation, sessionWorkspace } from './lib/workspace.js';
+import { isWorkspaceProfile, sameLocation, sessionWorkspace } from './lib/workspace.js';
 import { memoryPathParts } from './lib/paths.js';
 import { ownerLocation } from './lib/workspace-store.js';
 import { installUpgrades } from './lib/upgrade.js';
@@ -174,7 +174,7 @@ export function apply(ctx, rowConfig) {
   const usage = createExtractionUsage(ledger);
   const replacements = createReplacements();
   function installDream(settings) {
-    if (ctx.get?.('profileContext')?.name !== 'web') return;
+    if (!isWorkspaceProfile(ctx)) return;
     const dream = createAutoDream(ctx, settings, { paused, replacements, usage, optsOut, ask: askDream });
     ctx.effect(() => dream.close, 'project-memory.autodream');
     return dream;

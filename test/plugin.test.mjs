@@ -54,7 +54,7 @@ const hooks =
 const { apply, Config } = await import('../index.js');
 hooks?.deregister();
 
-async function simulate(context, config = {}, { web = true, headless = false, webProfile = false } = {}) {
+async function simulate(context, config = {}, { connection = true, profile } = {}) {
 	const dshHome = await mkdtemp(join(tmpdir(), 'dsh-host-'));
 	context.after(async () => {
 		await dispose();
@@ -117,7 +117,7 @@ async function simulate(context, config = {}, { web = true, headless = false, we
 			opened.push(path);
 		},
 	};
-	const services = { llm, desktopFiles, ...(headless && { profileContext: { name: 'headless' } }) };
+	const services = { llm, desktopFiles, ...(profile && { profileContext: { name: profile } }) };
 	const ctx = {
 		workingDirectory: {
 			get: (current) => {
@@ -129,7 +129,7 @@ async function simulate(context, config = {}, { web = true, headless = false, we
 		connection: {
 			fetch: {
 				register(value) {
-					if (webProfile && value.path !== '/api/project-memory/recent') {
+					if (profile && value.path !== '/api/project-memory/recent') {
 						auxiliaryRoutes.set(value.path.split('/').at(-1), value);
 						return () => auxiliaryRoutes.delete(value.path.split('/').at(-1));
 					}
@@ -168,9 +168,8 @@ async function simulate(context, config = {}, { web = true, headless = false, we
 			},
 		},
 	};
-	if (!web) delete ctx.connection;
-	if (webProfile) {
-		services.profileContext = { name: 'web' };
+	if (!connection) delete ctx.connection;
+	if (connection && profile) {
 		agent.model = { current: () => ({ provider: 'current', model: 'chat' }) };
 		agent.status = 'idle';
 		agent.inbox = { nextTurn: [], nextStep: [] };
@@ -2488,7 +2487,7 @@ test('partial routes, disabled extraction, opt outs and headless hosts never mix
 		assert.equal(h.requests.length, 0);
 		assert.equal((await panelData(h)).disabled, config.autoExtract === false ? 'off' : 'route-incomplete');
 	}
-	const cli = await simulate(t, {}, { web: false });
+	const cli = await simulate(t, {}, { connection: false });
 	assert.equal(cli.route, undefined);
 	await automatic(cli, '验收日是25日', date(25));
 	await automatic(cli, '本月29日', date(29), [['conflict', 'n0', 'm0']]);
@@ -4094,7 +4093,7 @@ test('a paused project blocks writes and can retry safely only with its own owne
 
 test('headless search and a first handwritten save migrate automatically even when preloading is disabled', async (t) => {
 	for (const first of ['search', 'draft', 'save']) {
-		const h = await simulate(t, { maxBytes: 0, autoExtract: false }, { web: false, headless: true });
+		const h = await simulate(t, { maxBytes: 0, autoExtract: false }, { connection: false, profile: 'headless' });
 		const dir = await h.memoryDir();
 		await mkdir(dir, { recursive: true });
 		await writeFile(join(dir, 'AUTO_MEMORY.md'), autoHeader + '- **偏好**: 我的媳妇儿喜欢紫色。\n');
@@ -5442,8 +5441,58 @@ test('ambiguous copies and unavailable primary directories or environments retur
 	}
 });
 
+async function readAuxiliary(host, name, query = '') {
+	const route = host.auxiliaryRoutes.get(name);
+	assert.ok(route, name + ' must be registered');
+	assert.equal(route.path, '/api/project-memory/' + name);
+	assert.deepEqual(route.methods, ['GET']);
+	const response = await route.fetch(new Request('http://dsh.internal' + route.path + '?' + query));
+	assert.equal(response.status, 200);
+	return response.json();
+}
+
+for (const profile of ['desktop', 'web']) test(profile + ' exposes workspace usage and schedules Dream after a completed turn', async t => {
+	const h = await simulate(t, {}, { profile });
+	const space = await h.group();
+	Object.assign(space, { id: 'active', title: '工作区一' });
+	h.services.workspaceRegistry.list = () => [space, { id: 'empty', title: '工作区二', path: h.dshHome, sessionIds: [] }];
+	const usage = (workspace = 'all', snapshot) => readAuxiliary(h, 'usage',
+		'window=24h&workspace=' + workspace + (snapshot ? '&snapshot=' + snapshot : ''));
+	const initial = await usage();
+	assert.deepEqual(initial.workspaces.map(row => row.name), ['工作区一', '工作区二']);
+	assert.equal(initial.byPurpose.all.calls, 0);
+	h.respond(() => withUsage(reply([preference]), { inputTokens: 80, outputTokens: 20, totalTokens: 100 }));
+	await h.turn({ text: preference.text, modelSelection });
+	await h.complete('了解。');
+	assert.equal((await panelData(h)).dreamAvailable, true);
+	const status = await readAuxiliary(h, 'dream-history', 'sessionId=' + h.session.id);
+	assert.equal(status.enabled, true);
+	assert.ok(status.nextAutoAt > Date.now());
+	const all = await usage();
+	assert.equal(all.byPurpose.memory.total, 100);
+	assert.equal(all.byPurpose.dream.calls, 0);
+	const [active, empty] = all.workspaces;
+	assert.equal(status.workspaceRef, active.ref);
+	assert.equal((await usage(active.ref, all.snapshot)).byPurpose.memory.total, 100);
+	assert.equal((await usage(empty.ref, all.snapshot)).byPurpose.all.calls, 0);
+});
+
+test('desktop usage remains available with idle cleanup disabled', async t => {
+	const h = await simulate(t, { autoDream: false }, { profile: 'desktop' });
+	const group = await h.group();
+	group.id = 'disabled';
+	assert.equal((await readAuxiliary(h, 'usage')).workspaces.length, 1);
+	assert.equal((await readAuxiliary(h, 'dream-status')).enabled, false);
+});
+
+test('a non-workspace profile with a connection does not start Dream', async t => {
+	const h = await simulate(t, {}, { profile: 'sdk' });
+	assert.equal(h.auxiliaryRoutes.size, 0);
+	assert.ok(h.route);
+});
+
 test('an empty Web workspace with default Dream settings renders the memory panel without allocating a library', async t => {
-	const h = await simulate(t, {}, { webProfile: true });
+	const h = await simulate(t, {}, { profile: 'web' });
 	const group = await h.group();
 	group.id = 'new-empty-workspace';
 	const view = await panelData(h);
@@ -5457,8 +5506,8 @@ test('an empty Web workspace with default Dream settings renders the memory pane
 	assert.equal(h.requests.length, 0);
 });
 
-async function dreamHost(t, config = {}) {
-	const host = await simulate(t, config, { webProfile: true });
+async function dreamHost(t, config = {}, profile = 'desktop') {
+	const host = await simulate(t, config, { profile });
 	host.llm.modelInfo.context = { contextWindow: 131072 };
 	const workspace = await host.group();
 	workspace.id = 'dream-library';
@@ -5499,9 +5548,9 @@ function reviewExpired(opts) {
 	return withUsage(JSON.stringify(result), { totalTokens: 25 }, { inputTokens: 20, outputTokens: 10, totalTokens: 30 });
 }
 
-test('Web Host dispatch is tool-free, scoped to the independent model, separately metered and restorable', async t => {
+for (const profile of ['desktop', 'web']) test(profile + ' Dream dispatch is tool-free, scoped to the independent model, separately metered and restorable', async t => {
 	const { host, api, getHistory, start, complete } = await dreamHost(t,
-		{ dreamProvider: 'review', dreamModel: 'slow', extractProvider: 'broken' });
+		{ dreamProvider: 'review', dreamModel: 'slow', extractProvider: 'broken' }, profile);
 	const history = await getHistory();
 	assert.deepEqual(history.effectiveRoute, { provider: 'review', model: 'slow' });
 	assert.equal(history.canStartManually, true);

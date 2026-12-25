@@ -15,7 +15,7 @@ npm run check:pack
 
 CI 在 Windows 和 Ubuntu 执行测试与打包检查。文件系统测试会使用临时目录、符号链接和并发写入。要在已装好 DSH 同版本依赖的隔离副本中核对真实接口，可设置环境变量 `DSH_TEST_REAL_PEERS=1`，再运行 `node --test test/plugin.test.mjs`。
 
-`lib/workspace.js` 依据 `workspaceRegistry.list()` 的 `sessionIds` 和可用时的 `resolveBySession` 核对会话唯一归属。Web 用工作区的 `id` 生成逻辑键。0.3 从 `path` 读取主目录，0.4 通过 `defaultEnvironmentId` 查询 `environments`。没有注册服务的命令行使用经过核实的本地目录。预加载最多等 1.5 秒。迟到的读取不能发起提取或覆盖下一轮快照。
+`lib/workspace.js` 依据 `workspaceRegistry.list()` 的 `sessionIds` 和可用时的 `resolveBySession` 核对会话唯一归属。桌面端（`desktop`）和 Web 端（`web`）共用 Web 客户端，宿主配置名不同。两者都用工作区的 `id` 生成逻辑键。注册服务就绪前跳过会话读写和未绑定旧库的升级。0.3 从 `path` 读取主目录，0.4 通过 `defaultEnvironmentId` 查询 `environments`。没有注册服务的命令行使用经过核实的本地目录。预加载最多等 1.5 秒。迟到的读取不能发起提取或覆盖下一轮快照。
 
 `lib/identity.js` 校验项目描述文件和可移植目录名。`lib/workspace-store.js` 按完整 ID 查库。旧路径与主目录双向唯一时，按 `projects`、项目目录的顺序加锁，复核后原子登记。状态轮询和项目锁内复验不分配目录。用 `node --test test/workspace.test.mjs test/workspace-store.test.mjs test/plugin.test.mjs` 覆盖同名同目录隔离、改主目录、旧库认领、会话中途换组、旧 ZIP 回退和并发建库。
 
@@ -34,6 +34,8 @@ node --test test/dream*.test.mjs test/usage.test.mjs test/client.test.mjs
 node scripts/evaluate-dream.mjs
 DSH_TEST_DREAM_PRESSURE=1 node --test --test-name-pattern="foreground acceptance latency" test/plugin.test.mjs
 ```
+
+在 DSH 桌面端使用独立的 `DSH_HOME` 和测试模型复验。完成一次有记忆写入的主任务后，在「整理记录」核对下次自动整理时间。在「用量统计」切换全部、有调用和无调用的工作区，确认读数随选择变化。保持空闲 10 分钟，核对整理历史中的自动触发记录。关闭整理后确认仍能筛选用量。
 
 调度测试通过可控时钟检查 10 分钟空闲、12 小时间隔、内容变化和手动绕过范围。存储测试覆盖归档和撤销交错、临时队列、最终发布点和原件恢复。压力测试记录接收输入和进入下一步的 p50、p95、最大耗时。各阻塞点只在前台返回后释放。额外设置 `DSH_TEST_DREAM_HOLD=1` 会让每种故障的第一例继续挂起整整 60 秒，合计多用约 5 分钟。
 

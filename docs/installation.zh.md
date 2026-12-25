@@ -38,7 +38,7 @@ install_bundle  target = /path/to/dsh-project-automemory
 
 ## 更新和迁移
 
-**先检查空闲整理设置。** Web 配置默认开启 [AutoDream](configuration.zh.md#autodream)。它可以把同一工作区不同会话的正式记忆和相关规则或声明发给整理模型，产生额外 Token 消耗。要保留自动提取并停用空闲整理，请在插件的 **配置 → AutoDream** 中关闭「空闲时整理记忆」并保存。已有的 `autoDream: false` 会保留。
+**先检查空闲整理设置。** 桌面端和 Web 端默认开启 [AutoDream](configuration.zh.md#autodream)。它可以把同一工作区不同会话的正式记忆和相关规则或声明发给整理模型，产生额外 Token 消耗。要保留自动提取并停用空闲整理，请在插件的 **配置 → AutoDream** 中关闭「空闲时整理记忆」并保存。已有的 `autoDream: false` 会保留。
 
 **升级到 0.9.1 前**，请检查并备份已有的超限记忆文件。每个主题文件和共享索引 `MEMORY.md` 各自最多 64 KiB。索引已超限时，插件暂停常规读写并保留原件。请先复制原文件，再精简内容，确保每个 Markdown 链接完整。若迁移生成的新索引会超限，迁移也会暂停。主动从旧版备份整体回退时，插件会保留已验证原件的完整字节。超限的原件仍需精简后才能重新迁移。
 

@@ -38,7 +38,7 @@ Reinstall the folder after editing the source. New conversations can use the plu
 
 ## Update and migrate
 
-**Check idle cleanup settings.** [AutoDream](configuration.md#autodream) is on by default in Web profiles. It may send saved notes from different sessions in the same workspace and applicable rules or declarations to the cleanup model. This can use extra tokens. To keep extraction on and stop cleanup, turn off **Organize memory when idle** under **Configuration → AutoDream** and save. An existing `autoDream: false` is preserved.
+**Check idle cleanup settings.** [AutoDream](configuration.md#autodream) is on by default in desktop and Web profiles. It may send saved notes from different sessions in the same workspace and applicable rules or declarations to the cleanup model. This can use extra tokens. To keep extraction on and stop cleanup, turn off **Organize memory when idle** under **Configuration → AutoDream** and save. An existing `autoDream: false` is preserved.
 
 **Before upgrading to 0.9.1**, back up any existing memory files larger than 64 KiB. This applies to each topic and the shared `MEMORY.md` index. An oversized index pauses normal reads and writes. The plugin leaves the original intact. Shorten it only after making a copy, and keep each complete Markdown link together. Migration also pauses if the new index would exceed 64 KiB. An owner-requested rollback restores verified originals byte for byte. Shorten any oversized originals before migrating again.
 

@@ -2010,6 +2010,42 @@ test('Dream defaults on, keeps a saved opt-out across unrelated edits and resets
 	assert.equal(reopened.field('dreamSeparate').props['aria-checked'], false);
 });
 
+test('the usage page loads workspaces, filters the same snapshot and returns to all even when Dream is off', async t => {
+	const ref = 'a'.repeat(32), urls = [];
+	const ui = await mountedClient(t, async url => {
+		urls.push(url);
+		const params = new URL(url, 'http://dsh.internal/').searchParams;
+		const empty = { calls: 0 };
+		return Response.json({
+			window: params.get('window'), workspace: params.get('workspace'), snapshot: 'current',
+			workspaces: [{ name: '示例工程', ref }], since: 0, asOf: 86400000, firstAt: 0,
+			byPurpose: { all: empty, memory: empty, dream: empty }, byWorkspace: [], buckets: [],
+		});
+	});
+	const state = { status: 'ready', value: { ...base, autoDream: false }, base, user: { autoDream: false }, writable: true };
+	const view = ui.slots.get('plugins.row.config').component({ view: 'page', t: key => key, form: { state } });
+	const config = ui.mount(), usage = ui.mount();
+	findButton(config(view), 'usageTab').props.onClick();
+	const render = () => usage(config(view).children.at(-2));
+	const picker = () => descendants(render()).find(node => node.type === 'select');
+	assert.equal(picker().props.disabled, true);
+	await settle();
+	const select = picker();
+	assert.equal(select.props.disabled, false);
+	assert.ok(select.children.some(option => option.props.value === ref && option.children.includes('示例工程')));
+	select.props.onChange({ target: { value: ref } });
+	render();
+	await settle();
+	assert.equal(picker().props.value, ref);
+	findButton(render(), 'usageBack').props.onClick();
+	render();
+	await settle();
+	assert.equal(picker().props.value, 'all');
+	assert.deepEqual(urls, ['api/project-memory/usage?window=24h&workspace=all',
+		'api/project-memory/usage?window=24h&workspace=' + ref + '&snapshot=current',
+		'api/project-memory/usage?window=24h&workspace=all&snapshot=current']);
+});
+
 test('the Dream picker shares one routed catalog, keeps drafts across tabs and never mixes provider pairs', async t => {
 	const ui = await settingsClient(t);
 	assert.equal(ui.field('dreamSeparate').props['aria-checked'], false);

@@ -32,7 +32,7 @@ The plugin picks the first supported ID in the order `none`, `minimal`, `low`. I
 
 ## AutoDream
 
-**Organize memory when idle** is on by default for the profile's Web workspaces. Upgrades use the new default when `autoDream` is missing and preserve an explicit `false`. Cleanup can consume additional tokens. You can turn it off in plugin settings. After an eligible user task completes, an automatic run requires all three conditions.
+**Organize memory when idle** is on by default in DSH desktop and Web workspaces. Upgrades use the new default when `autoDream` is missing and preserve an explicit `false`. Cleanup can consume additional tokens. You can turn it off in plugin settings. After an eligible user task completes, an automatic run requires all three conditions.
 
 - All sessions, queued input, approvals, jobs and memory operations in this workspace have been idle for at least 10 minutes.
 - The previous run ended at least 12 hours ago, including manual, interrupted, failed and unchanged runs. The two timers run concurrently.
@@ -44,7 +44,7 @@ Dream follows automatic memory by default. In session mode, automatic runs use t
 
 ## Usage
 
-Open **Usage** in plugin settings, even with Dream disabled. Choose a rolling 1 hour, 24 hours, 7 days or 30 days. View all plugin calls, automatic memory or Dream. Compare workspaces and select one to drill down. Calls without a registered workspace appear under **Unassigned**. Tracking starts with this version and uses the dispatch time.
+Open **Usage** in plugin settings on desktop or Web. The default view covers the last 24 hours. Usage stays available when Dream is disabled. Choose a rolling 1 hour, 24 hours, 7 days or 30 days. View all plugin calls, automatic memory or Dream. Compare workspaces and select one to drill down. Calls without a registered workspace appear under **Unassigned**. Tracking began in 0.9.0 and uses the dispatch time.
 
 Input includes cache reads and writes. Output includes reasoning. Total-only counts appear as **Unsplit**. Incomplete reports are identified separately. The hit rate uses only requests reporting both input and cache reads. Chat, preloading and local work are excluded. Each extraction batch, supplement, retry, initial check and verification counts separately. The Session panel still reports only automatic memory usage in that session during the current Host lifetime.
 
