@@ -85,8 +85,14 @@ async function host(t, { notes, ask, dream = route } = {}) {
 		await withProject(f.loc, signal, () => edit.save(signal));
 	}
 	const finished = n => until(async () => {
+		// While a run is active, lease renewal and settlement can replace the
+		// schedule twice during one read. Wait for the host's terminal update
+		// before checking the independently persisted result for the same run.
+		const { current, last } = d.status({ sessionId: 's1' });
+		if (current || !last) return;
 		const state = await peek();
-		if (state.history.length === n && !state.active && !(await history()).reason?.includes('publishing')) return state;
+		if (state.history.length !== n || state.active || state.history[0]?.runId !== last.runId) return;
+		if (!(await history()).reason?.includes('publishing')) return state;
 	});
 	return { ...f, d, clock, schedule, history, task, listeners, active, agents, request, start, add, peek, finished, ...opts };
 }
