@@ -5468,6 +5468,9 @@ async function readAuxiliary(host, name, query = '') {
 
 for (const profile of ['desktop', 'web']) test(profile + ' exposes workspace usage and schedules Dream after a completed turn', async t => {
 	const h = await simulate(t, {}, { profile });
+	// Desktop drains the entire body of every admitted /api request before updating.
+	assert.equal(h.auxiliaryRoutes.has('dream-events'), false);
+	assert.deepEqual((await readAuxiliary(h, 'dream-status')).runs, []);
 	const space = await h.group();
 	Object.assign(space, { id: 'active', title: '工作区一' });
 	h.services.workspaceRegistry.list = () => [space, { id: 'empty', title: '工作区二', path: h.dshHome, sessionIds: [] }];

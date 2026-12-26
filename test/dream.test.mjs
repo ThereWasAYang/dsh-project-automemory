@@ -238,11 +238,12 @@ test('owner routes reject origin changes, arbitrary parameters, stale menus and 
 	const get = dreamHandler('usage', h.d, h.usage.ledger, signal);
 	for (const q of ['window=1h&window=7d', 'workspace=w1', 'dir=/secret'])
 		assert.equal((await get(new Request('http://localhost/?' + q))).status, 400);
-	const events = await dreamHandler('dream-events', h.d, h.usage.ledger, signal)(new Request('http://localhost/'));
-	const reader = events.body.getReader();
-	const text = new TextDecoder().decode((await reader.read()).value);
-	assert.deepEqual(Object.keys(JSON.parse(text.slice(6))).sort(), ['hostInstance', 'seq']);
-	await reader.cancel();
+	const status = dreamHandler('dream-status', h.d, h.usage.ledger, signal);
+	assert.equal((await status(new Request('http://localhost/', { headers: { origin: 'https://evil.example' } }))).status, 403);
+	assert.equal((await status(new Request('http://localhost/?sessionId=s1&sessionId=s2'))).status, 400);
+	const response = await status(new Request('http://localhost/'));
+	assert.equal(response.headers.get('cache-control'), 'private, no-store');
+	assert.deepEqual(Object.keys(await response.json()).sort(), ['enabled', 'hostInstance', 'nextPollMs', 'runs', 'seq', 'updatedAt']);
 });
 
 const equivalent = [sample, { ...sample, text: sample.text.slice(0, -1) }];

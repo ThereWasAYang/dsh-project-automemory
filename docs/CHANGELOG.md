@@ -2,6 +2,10 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
+## 0.9.3 — Unreleased
+
+- **Fixed AutoDream blocking DSH Desktop updates.** On DSH `0.3.0-rc.5`, clicking **Install and Restart** could result in `desktop update: task inspection timed out` even with no tasks running. The sidebar and composer now share short status requests, so idle cleanup can stay on during updates. If you still use plugin 0.9.2, you can temporarily turn off **Organize memory when idle**, save, then restore the setting after updating DSH. Automatic extraction can stay on throughout. [Issue #1](https://github.com/ThereWasAYang/dsh-project-automemory/issues/1)
+
 ## 0.9.2 — 2026-12-26
 
 - **Fixed update notices on desktop and Web.** For npm installations, the memory panel now offers to open plugin management or ignore a compatible new stable version. Updates are never installed automatically. Memory features remain available when the plugin manager is unavailable.

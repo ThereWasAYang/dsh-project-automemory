@@ -496,7 +496,7 @@ async function mountedClient(context, fetch, primitives, catalog = async () => (
 		on, get: extras.get,
 	});
 	return {
-		slots, dictionaries, subscriptions, navigator,
+		slots, dictionaries, subscriptions, navigator, document: target,
 		async emit(name){for(const fn of listeners.get(name)??[])fn();await settle();},
 		mount(name) {
 			const state = { hooks: [] };
@@ -2152,44 +2152,36 @@ test('inherited Dream is clean, toggling before save preserves a draft, discard 
 	assert.equal(damaged.field('autoDream').props['aria-checked'], false);
 });
 
-test('an initial failed status retries and healthy stream rotation never hides the active sidebar badge', async t => {
-	let reads = 0, streams = 0;
+test('Dream retries a failed read, then keeps the badge live without holding a desktop update open', async t => {
+	const requests = [];
 	const live = { seq: 1, hostInstance: 'host', enabled: true, runs: [{ name: 'shop', runId: 'r' }], nextPollMs: 1000 };
 	const ui = await mountedClient(t, async path => {
-		if (path.endsWith('dream-events')) {
-			streams++;
-			return new Response(': keepalive\n\ndata: {"seq":1,"hostInstance":"host"}\n\n');
-		}
-		if (++reads === 1) throw Error('network');
+		requests.push(path);
+		if (requests.length === 1) throw Error('network');
 		return Response.json(live);
 	});
 	const render = ui.mount('sidebar.footer.action');
 	assert.equal(render(), null);
 	await settle();
 	await ui.tick(1000);
-	await settle();
 	assert.ok(findButton(render(), 'shop · dreaming'));
-	assert.equal(reads, 2);
-	assert.equal(streams, 1);
-	await ui.tick(150);
-	await settle();
+	await ui.tick(1000);
 	assert.ok(findButton(render(), 'shop · dreaming'));
-	assert.equal(reads, 2);
-	assert.equal(streams, 2);
+	Object.assign(live, { seq: 2, runs: [], nextPollMs: null });
+	await ui.tick(1000);
+	assert.equal(render(), null);
+	assert.deepEqual(requests, Array(4).fill('api/project-memory/dream-status'));
+	assert.deepEqual(ui.delays, [5000]);
 });
 
-test('two conversation docks share one status stream, including multiple subscribers for the same session', async t => {
-	let streamCount = 0, batches = 0;
+test('Dream shares short idle checks and refreshes all visible docks when another window starts a run', async t => {
+	const requests = [];
+	const data = { hostInstance: 'host', seq: 1, enabled: true, runs: [], nextPollMs: 600000 };
 	const ui = await mountedClient(t, async path => {
-		if (path.endsWith('dream-events')) {
-			streamCount++;
-			return new Response(new ReadableStream({ start() {} }));
-		}
+		requests.push(path);
 		const query = new URL(path, 'https://localhost/').searchParams;
-		const data = { hostInstance: 'host', seq: 1, enabled: true, runs: [{ runId: 'one', name: 'shop' }] };
-		const view = sessionId => ({ sessionId, current: { runId: 'one' }, workspaceRef: 'w1' });
+		const view = sessionId => ({ sessionId, current: data.runs[0], workspaceRef: 'w1' });
 		if (query.has('sessions')) {
-			batches++;
 			return Response.json({ ...data, views: JSON.parse(query.get('sessions')).map(view) });
 		}
 		return Response.json({ ...data, ...(query.has('sessionId') && view(query.get('sessionId'))) });
@@ -2202,7 +2194,75 @@ test('two conversation docks share one status stream, including multiple subscri
 		return () => render(root);
 	});
 	await settle();
+	const status = 'api/project-memory/dream-status';
+	const batch = status + '?sessions=' + encodeURIComponent(JSON.stringify(['s1', 's2']));
+	assert.deepEqual(requests, [status, batch]);
+	assert.deepEqual(ui.delays, [5000]);
+	await ui.tick(5000);
+	assert.deepEqual(requests, [status, batch, status]);
+	for (const render of sessions) assert.equal(render(), null);
+	Object.assign(data, { seq: 2, runs: [{ runId: 'one', name: 'shop' }], nextPollMs: 1000 });
+	await ui.tick(5000);
+	await settle();
 	for (const render of sessions) assert.ok(findButton(render(), 'shop · dreaming'));
-	assert.equal(streamCount, 1);
-	assert.equal(batches, 1);
+	assert.deepEqual(requests, [status, batch, status, status, batch]);
+	assert.deepEqual(ui.delays.sort(), [1000, 5000]);
+});
+
+test('Dream cancels hidden reads, ignores late replies and stops timers when disabled or unmounted', async t => {
+	let reads = 0, signal;
+	const delayed = Promise.withResolvers();
+	const data = { hostInstance: 'host', seq: 1, enabled: true, runs: [], nextPollMs: 1800 };
+	const ui = await mountedClient(t, async (_, options) => {
+		signal = options.signal;
+		if (++reads === 2) return delayed.promise;
+		return Response.json(data);
+	});
+	const render = ui.mount('sidebar.footer.action');
+	t.after(() => assert.deepEqual(ui.delays, []));
+	render();
+	await settle();
+	assert.deepEqual(ui.delays, [1800]);
+	const pending = ui.tick(1800);
+	await ui.emit('focus');
+	assert.equal(reads, 2);
+	ui.document.visibilityState = 'hidden';
+	await ui.emit('visibilitychange');
+	assert.ok(signal.aborted);
+	delayed.resolve(Response.json({ ...data, runs: [{ name: 'stale', runId: 'r' }] }));
+	await pending;
+	assert.equal(render(), null);
+	assert.deepEqual(ui.delays, []);
+	data.enabled = false;
+	ui.document.visibilityState = 'visible';
+	await ui.emit('visibilitychange');
+	assert.equal(reads, 3);
+	assert.deepEqual(ui.delays, []);
+	data.enabled = true;
+	ui.subscriptions.get('settings/document-updated')();
+	await settle();
+	assert.deepEqual(ui.delays, [1800]);
+});
+
+test('Dream recovers after a desktop update lock rejects a read but stops on lost access', async t => {
+	const idle = { hostInstance: 'host', seq: 1, enabled: true, runs: [], nextPollMs: null };
+	const replies = [
+		Response.json(idle),
+		// Desktop rejects new API requests with an empty 503 while locked.
+		new Response(null, { status: 503 }),
+		Response.json({ ...idle, seq: 2, runs: [{ runId: 'r', name: 'shop' }], nextPollMs: 1000 }),
+		new Response(null, { status: 403 }),
+	];
+	const ui = await mountedClient(t, async () => replies.shift());
+	const render = ui.mount('sidebar.footer.action');
+	render();
+	await settle();
+	await ui.tick(5000);
+	assert.deepEqual(ui.delays, [1000]);
+	await ui.tick(1000);
+	assert.ok(findButton(render(), 'shop · dreaming'));
+	await ui.tick(1000);
+	assert.equal(render(), null);
+	assert.deepEqual(ui.delays, []);
+	assert.equal(replies.length, 0);
 });
