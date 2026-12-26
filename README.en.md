@@ -11,13 +11,13 @@ Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) a
 - **Manage the library.** The card lists the latest 10 notes by default. You can still search all saved notes, set a different total and change the shared page size. Each file, including `MEMORY.md`, is limited to 64 KiB.
 - **Idle cleanup and usage.** [AutoDream](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/configuration.md#autodream) is on by default in desktop and Web profiles. It organizes changed notes while the workspace is idle and stops when work starts. Restore archived notes within 30 days and filter plugin usage by workspace, period and purpose.
 
-> **Upgrading from 0.7.0?** You can go straight to 0.9.1. The plugin backs up and migrates existing notes locally. If subfolders in one repository used to share notes, open the original parent workspace to find them. [Upgrade and recovery](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate)
+> **Upgrading from 0.7.0?** You can go straight to 0.9.2. The plugin backs up and migrates existing notes locally. If subfolders in one repository used to share notes, open the original parent workspace to find them. [Upgrade and recovery](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/installation.md#update-and-migrate)
 
 ## Install
 
-> **If you use 0.8.0, update to [0.9.1](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.md#091--2026-12-25).** We withdrew 0.8.0 because a failed memory check could trigger repeated model calls. Keep your migration backups and avoid writing to a migrated library with 0.7.0.
+> **If you use 0.8.0, update to [0.9.2](https://github.com/ThereWasAYang/dsh-project-automemory/blob/main/docs/CHANGELOG.md#092--2026-12-26).** We withdrew 0.8.0 because a failed memory check could trigger repeated model calls. Keep your migration backups and avoid writing to a migrated library with 0.7.0.
 
-**0.9.1** supports Node.js 24+ and DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`. Keep the same `DSH_HOME` to reuse existing libraries in place when their owner is clear. All directories in a workspace share one library.
+**0.9.2** supports Node.js 24+ and DSH `^0.3.0-rc.2 || ^0.4.0-alpha.1`. Keep the same `DSH_HOME` to reuse existing libraries in place when their owner is clear. All directories in a workspace share one library.
 
 Open **Plugins → Add plugin**, choose npm, enter the package name below and install it in your active profile.
 

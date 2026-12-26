@@ -2,7 +2,7 @@
 
 [中文更新日志](CHANGELOG.zh.md) · [Overview](../README.en.md)
 
-## 0.9.2 — Unreleased
+## 0.9.2 — 2026-12-26
 
 - **Fixed update notices on desktop and Web.** For npm installations, the memory panel now offers to open plugin management or ignore a compatible new stable version. Updates are never installed automatically. Memory features remain available when the plugin manager is unavailable.
 - **Fixed desktop usage and workspace filtering.** Versions 0.9.0 and 0.9.1 recorded desktop usage but could leave the page unavailable and the workspace picker disabled. Existing records within the retention window are visible after upgrading. Click the folder icon, text or arrow to switch workspaces. Usage stays available when idle cleanup is off.
