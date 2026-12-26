@@ -2332,13 +2332,27 @@ test('ordinary facts can be reviewed together after a reply without any in-turn 
 });
 
 test('deadline cancels an adapter that ignores abort. Retrying an incomplete manual check never reuses stale output', async (t) => {
-	const h = await simulate(t, { autoExtractTimeoutMs: 140 });
+	const timeoutMs = 5_000;
+	const h = await simulate(t, { autoExtractTimeoutMs: timeoutMs });
 	h.llm.modelInfo = {};
 	await changeDate(h, 25);
 	await h.turn({ modelSelection });
+	// Advance only the stalled request to its deadline. The successful retry
+	// includes real backup and filesystem work on the CI runner.
+	const started = Promise.withResolvers();
 	const late = Promise.withResolvers();
-	h.respond(() => late.promise);
-	assert.match(await propose(h, '业务日期', '本次签收改在月底。'), /^Not saved\..*Do not retry/u);
+	h.respond(() => {
+		started.resolve();
+		return late.promise;
+	});
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const attempt = propose(h, '业务日期', '本次签收改在月底。');
+	await started.promise;
+	t.mock.timers.tick(timeoutMs - 1);
+	assert.equal(h.requests[0].signal.aborted, false);
+	t.mock.timers.tick(1);
+	assert.match(await attempt, /^Not saved\..*Do not retry/u);
+	t.mock.timers.reset();
 	const incomplete = await panelData(h);
 	assert.ok(incomplete.issues.includes('timeout'));
 	assert.equal(incomplete.canRetry, true);
@@ -2347,6 +2361,7 @@ test('deadline cancels an adapter that ignores abort. Retrying an incomplete man
 	assert.equal(h.requests[0].signal.aborted, true);
 	h.respond(() => review([['conflict', 'n0', 'm0']]));
 	await post(h, 'retry');
+	assert.notEqual(h.requests[1].signal, h.requests[0].signal);
 	late.resolve(review([]));
 	await new Promise((resolve) => setImmediate(resolve));
 	const result = await panelData(h);
