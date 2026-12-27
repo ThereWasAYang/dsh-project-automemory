@@ -12,7 +12,7 @@ async function browser(react = {}, globals = {}, primitives = {}, services = {},
 	let entry, dictionaries;
 	const slots = new Map();
 	const loader = { load: value => { entry = value; } };
-	runInNewContext(source ?? await readFile(clientFile, 'utf8'), { TextEncoder, ...globals, window: { ...globals.window, __ModuleLoader__: loader } });
+	runInNewContext(source ?? await readFile(clientFile, 'utf8'), { TextEncoder, AbortSignal, ...globals, window: { ...globals.window, __ModuleLoader__: loader } });
 	assert.equal(entry.id, pkg.name);
 	const plugin = entry.factory(id => {
 		if (id === 'react') return { createElement: (type, props, ...children) => ({ type, props, children }), useId: () => 'test', ...react };
@@ -24,7 +24,7 @@ async function browser(react = {}, globals = {}, primitives = {}, services = {},
 	let language = 'zh';
 	plugin.apply({
 		...services,
-		effect: fn => fn(),
+		effect: services.effect ?? (fn => fn()),
 		locale: {
 			register: (_, values) => { dictionaries = values; },
 			bind: () => key => dictionaries[language][key],
@@ -189,7 +189,71 @@ test('switching subdirectories refreshes status without replaying a dismissed up
 	for (const effect of effects) effect.cleanup?.();
 });
 
-async function pollingDock(responses) {
+// DSH owns the transport. Drive generations, failure and disposal explicitly,
+// independently of the UI clock and of short Fetch responses.
+function remoteStream(mount) {
+	const opened = [], mounted = [];
+	let current, generation, controller, accepted = 0;
+	const value = { hostInstance: 'host', memory: 0, dream: 0 };
+	const api = {
+		async $mount(contribution) { mounted.push(contribution); await mount?.(); },
+		$stream(options) {
+			let pending = Promise.withResolvers();
+			const stream = {
+				options,
+				[Symbol.asyncIterator]() { return this; },
+				next: () => pending.promise,
+				send(frame) {
+					pending.resolve({ value: frame, done: false });
+					pending = Promise.withResolvers();
+				},
+				fail: error => pending.reject(error),
+				async dispose() {
+					if (current === stream) { controller.abort(); current = undefined; }
+					pending.resolve({ done: true });
+				},
+			};
+			current = stream;
+			opened.push(stream);
+			generation = 1;
+			controller = new AbortController();
+			options.open(controller.signal);
+			return stream;
+		},
+	};
+	return {
+		api, opened, mounted,
+		get active() { return !!current; },
+		get accepted() { return accepted; },
+		get: key => key === 'remote:projectMemoryNotifications' ? {
+			follow(signal) { assert.equal(signal, controller.signal); },
+		} : undefined,
+		async frame(changes = {}, signal = controller.signal) {
+			current.send({ generation, signal, value: { ...value, ...changes }, accept() { accepted++; } });
+			await settle();
+		},
+		async change(channel = 'memory') {
+			value[channel]++;
+			await this.frame();
+		},
+		disconnect() {
+			const previous = controller.signal;
+			current.options.carrierFailed(Error('offline'));
+			controller.abort();
+			controller = new AbortController();
+			generation++;
+			current.options.open(controller.signal);
+			return previous;
+		},
+		async fail(code = 'gateway/definition-unavailable') {
+			current.fail(Object.assign(Error(code), { code }));
+			await settle();
+		},
+	};
+}
+
+async function statusDock(responses) {
+	const wire = remoteStream();
 	const effects = [];
 	const timers = new Map();
 	const seen = { current: {} };
@@ -210,7 +274,7 @@ async function pollingDock(responses) {
 		},
 		setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
 		clearTimeout: id => timers.delete(id),
-	});
+	}, {}, { remote: { ...wire.api, $on() {} }, get: wire.get, on() {} });
 	const props = {
 		sessionId: 'test', useSession: read => read({ running: false }),
 		useProjection: () => 'cwd', t: key => dictionaries.en[key],
@@ -222,6 +286,7 @@ async function pollingDock(responses) {
 	await new Promise(resolve => setImmediate(resolve));
 	return {
 		render,
+		wire,
 		get calls() { return calls; },
 		get timers() { return [...timers.values()]; },
 		async tick() {
@@ -234,8 +299,8 @@ async function pollingDock(responses) {
 	};
 }
 
-test('a completed turn keeps polling through network and HTTP errors, using the Host clock for freshness', async () => {
-	const dock = await pollingDock([
+test('a turn receives changes through network and HTTP errors, using the Host clock for freshness', async () => {
+	const dock = await statusDock([
 		{ enabled: true, pending: true, now: 90000, updates: [] },
 		new Response(null, { status: 503 }),
 		new Error('offline'),
@@ -245,12 +310,16 @@ test('a completed turn keeps polling through network and HTTP errors, using the 
 			{ at: 109000, turn: 2, changes: ['added', 'unsupported', 'constructor'] },
 		] },
 	]);
-	for (const ms of [800, 1200, 2400, 800]) {
+	assert.deepEqual(dock.timers, []);
+	await dock.wire.change();
+	for (const ms of [1200, 2400]) {
 		assert.deepEqual(dock.timers, [ms]);
 		assert.ok(!dock.render());
 		await dock.tick();
 	}
-	assert.deepEqual(dock.timers, [4000]);
+	assert.deepEqual(dock.timers, []);
+	await dock.wire.change();
+	assert.deepEqual(dock.timers, []);
 	assert.equal(dock.calls, 5);
 	const view = JSON.stringify(dock.render());
 	assert.match(view, /New memories saved/u);
@@ -259,16 +328,16 @@ test('a completed turn keeps polling through network and HTTP errors, using the 
 });
 
 test('the first status request after completion can recover, backing off through failures and stopping on authorization errors', async () => {
-	const dock = await pollingDock(Array.from({ length: 6 }, () => new Error('offline')));
+	const dock = await statusDock(Array.from({ length: 6 }, () => new Error('offline')));
 	for (const ms of [1200, 2400, 4800, 9600, 19200]) {
 		assert.deepEqual(dock.timers, [ms]);
 		await dock.tick();
 	}
 	assert.equal(dock.calls, 6);
-	assert.deepEqual(dock.timers, [30000]);
+	assert.deepEqual(dock.timers, []);
 	dock.dispose();
 	for (const status of [400, 401, 403, 404]) {
-		const rejected = await pollingDock([new Response(null, { status })]);
+		const rejected = await statusDock([new Response(null, { status })]);
 		assert.deepEqual(rejected.timers, []);
 		rejected.dispose();
 	}
@@ -452,6 +521,10 @@ test('localized settings support a preload switch, staged edits and a direct res
 async function mountedClient(context, fetch, primitives, catalog = async () => ({
 	ok: true, value: { groups: [{ id: 'example', models: [{ id: 'demo' }] }] },
 }), extras = {}) {
+	const wire = remoteStream(extras.mount);
+	const disposers = [];
+	const dispose = () => { for (const fn of disposers.splice(0)) fn(); };
+	context.after(dispose);
 	const timers = new Map();
 	const subscriptions = new Map();
 	const on = (name, fn) => { subscriptions.set(name, fn); return () => subscriptions.delete(name); };
@@ -487,16 +560,20 @@ async function mountedClient(context, fetch, primitives, catalog = async () => (
 		fetch, AbortController, TextDecoder, document: target, window: target, localStorage:extras.storage,navigator,
 		setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
 		clearTimeout: fn => timers.delete(fn),
+		setInterval: (fn, ms) => { timers.set(fn, ms); return fn; },
+		clearInterval: fn => timers.delete(fn),
 	}, primitives, {
 		remote: {
+			...(extras.noStream ? {} : wire.api),
 			models: { catalog }, $on: on,
 			// Cordis rejects direct access to namespaces outside the client's inject list.
 			get pluginManager() { throw Error('cannot get property "remote.pluginManager" without inject'); },
 		},
-		on, get: extras.get,
+		effect(fn) { const off = fn(); if (typeof off === 'function') disposers.push(off); },
+		on, get: key => wire.get(key) ?? extras.get?.(key),
 	});
 	return {
-		slots, dictionaries, subscriptions, navigator, document: target,
+		slots, dictionaries, subscriptions, navigator, document: target, wire, dispose,
 		async emit(name){for(const fn of listeners.get(name)??[])fn();await settle();},
 		mount(name) {
 			const state = { hooks: [] };
@@ -1032,7 +1109,7 @@ test('a refresh triggered by undo preserves both success feedback and conflict e
 			await client.tick(3500);
 		} else {
 			assert.ok(descendants(view).some(node => node.props?.code === 'stale'));
-			assert.deepEqual(client.delays,[4000]);
+			assert.deepEqual(client.delays, []);
 			findButton(view, 'dismiss').props.onClick();
 		}
 		assert.equal(dock(), null);
@@ -1058,7 +1135,9 @@ test('panel retains the last page on transient failure, follows a clamped offset
 	const next = () => findButton(pager(descendants(panel()).find(node=>node.props?.go)),'next');
 	assert.match(JSON.stringify(panel()),/loadingMemory/u);
 	await settle();
-	await client.tick(1000);
+	await client.wire.change();
+	panel();
+	await settle();
 	const stale = descendants(panel());
 	assert.ok(stale.some(node => node.props?.code === 'reconnecting'));
 	assert.equal(stale.filter(node => node.props?.item).length, 5);
@@ -1096,11 +1175,15 @@ test('a workspace change hides old notes during the retry and an unassigned sess
 	panel();
 	await settle();
 	assert.equal(current(), 'parent');
-	await ui.tick(1000);
+	await ui.wire.change();
+	panel();
+	await settle();
 	assert.equal(panel(), null);
 	await ui.tick(750);
 	assert.equal(current(), 'child');
-	await ui.tick(1000);
+	await ui.wire.change();
+	panel();
+	await settle();
 	assert.equal(panel(), null);
 	assert.deepEqual(ui.delays, []);
 });
@@ -1186,20 +1269,20 @@ test('the Session header and keyed trailing count work even without the dock and
 		descendants(summary(countEl)).some((v) => v.props?.role === 'status' && v.props?.['aria-label'] === 'reviewTitle')
 	);
 	assert.ok(findButton(review(headerButton), 'reviewTitle'));
-	await ui.tick(4000);
+	await ui.wire.change();
 	assert.equal(calls, 2);
-	assert.deepEqual(ui.delays, [4000]);
+	assert.deepEqual(ui.delays, []);
 	assert.notEqual(headerButton.props.key, count.component({ ...props, useProjection: () => '/b' }).props.key);
 });
 
-test('a review event never displays a saved banner, and rate-limited checks remain active while paused', async () => {
-	const dock = await pollingDock([
+test('a review event never displays a saved banner, and notifications remain active while paused', async () => {
+	const dock = await statusDock([
 		{ now: 100, updates: [{ at: 90, turn: 1, changes: ['review'] }], enabled: false, pendingReviewCount: 1 },
 		{ now: 120, updates: [{ at: 101, turn: 2, changes: ['review', 'added'] }], enabled: false, pendingReviewCount: 1 },
 	]);
 	assert.ok(!dock.render());
-	assert.deepEqual(dock.timers, [4000]);
-	await dock.tick();
+	assert.deepEqual(dock.timers, []);
+	await dock.wire.change();
 	assert.match(JSON.stringify(dock.render()), /New memories saved/u);
 	dock.dispose();
 });
@@ -1522,11 +1605,11 @@ test('startup, backup failures and old inbox counts never produce an attention b
 	assert.equal(render(badge), null);
 	for (const issue of ['backup-failed', 'migration-busy', 'migration-unsafe']) {
 		status = { ...status, issue };
-		await ui.tick(4000);
+		await ui.wire.change();
 		assert.equal(render(badge), null);
 	}
 	status = { ...status, pendingReviewCount: 1 };
-	await ui.tick(4000);
+	await ui.wire.change();
 	assert.match(JSON.stringify(render(badge)), /reviewTitle/u);
 	assert.doesNotMatch(
 		JSON.stringify(descendants(render(badge)).find((n) => n.props?.role === 'status')),
@@ -1567,12 +1650,12 @@ test('a connection failure is not labelled as a model check failure', async t =>
 	assert.doesNotMatch(JSON.stringify(status), /checkFailed/u);
 });
 
-test('a failed review is not a pending decision and repeated status polls never retry it', async (t) => {
-	let issue, reads = 0, polls = 0;
+test('a failed review is not a pending decision and repeated notifications never retry it', async (t) => {
+	let issue, reads = 0, statusReads = 0;
 	const ui = await mountedClient(t, async (url, options) => {
 		assert.notEqual(options.method, 'POST');
 		if (url.includes('updates=1')) {
-			polls++;
+			statusReads++;
 			return Response.json({ stamp: 'unchanged', issue, updates: [], pending: false, pendingReviewCount: 0 });
 		}
 		reads++;
@@ -1589,11 +1672,11 @@ test('a failed review is not a pending decision and repeated status polls never 
 	await settle();
 	issue = 'response';
 	for (let i = 0; i < 4; i++) {
-		await ui.tick(4000);
+		await ui.wire.change();
 		panel(section);
 		await settle();
 	}
-	assert.ok(polls >= 5);
+	assert.ok(statusReads >= 5);
 	assert.equal(reads, 2);
 	const status = descendants(renderBadge(badge)).find(n => n.props?.role === 'status');
 	assert.equal(status.props['aria-label'], 'response');
@@ -1632,7 +1715,7 @@ test('length notices update an idle right panel without an alert, attention badg
 	]) {
 		extractionLimitBytes = bytes;
 		extractionNotice = code;
-		await ui.tick(4000);
+		await ui.wire.change();
 		panel(); // The changed status invalidates the panel, triggering its read effect.
 		await settle();
 		const view = panel();
@@ -1651,7 +1734,7 @@ test('length notices update an idle right panel without an alert, attention badg
 	}
 	assert.match(ui.dictionaries.zh['user-too-long'], /跳过自动提取/u);
 	assert.match(ui.dictionaries.zh['answer-too-long'], /只从你的消息中提取/u);
-	const dock = await pollingDock([{ now: 100, updates: [], pendingReviewCount: 0, extractionNotice: 'user-too-long' }]);
+	const dock = await statusDock([{ now: 100, updates: [], pendingReviewCount: 0, extractionNotice: 'user-too-long' }]);
 	assert.ok(!dock.render());
 	dock.dispose();
 });
@@ -1844,6 +1927,8 @@ test('the card reads the host page size, ignores a legacy browser preference and
 	readOnly = true;
 	count = 13;
 	await client.emit('focus');
+	picker();
+	await settle();
 	assert.equal(picker().props.value, 13);
 	assert.equal(picker().props.disabled, true);
 });
@@ -1868,7 +1953,7 @@ test('the dock renders independent persistent corrections on remount without dis
 	const cards = view => descendants(view).filter(node => typeof node.type === 'function' && node.props?.item?.id);
 	assert.equal(dock().props['aria-live'], 'polite');
 	assert.equal(cards(dock()).length, 2);
-	for (let i = 0; i < 4; i++) await client.tick(4000);
+	for (let i = 0; i < 4; i++) await client.wire.change();
 	const reloaded = client.mount('conversation.input.dock');
 	reloaded();
 	await settle();
@@ -1879,7 +1964,7 @@ test('the dock renders independent persistent corrections on remount without dis
 	assert.ok(!descendants(view).some(n => n.props?.autoFocus || n.props?.role === 'dialog'));
 	assert.ok(JSON.stringify(view).includes(a.previous));
 	assert.ok(JSON.stringify(view).includes(a.current));
-	assert.deepEqual(client.delays, [4000]);
+	assert.deepEqual(client.delays, []);
 	await findButton(view, 'undo').props.onClick();
 	await settle();
 	assert.equal(cards(reloaded()).length, 1);
@@ -1963,7 +2048,7 @@ test('a new workspace at the same cwd drops old notes, search and open-folder st
 	await findButton(panel(), 'open').props.onClick();
 	assert.match(JSON.stringify(panel()), /private-folder/u);
 	libraryId = 'two';
-	await ui.tick(4000);
+	await ui.wire.change();
 	assert.equal(panel(), null);
 	next.resolve();
 	await settle();
@@ -1972,11 +2057,11 @@ test('a new workspace at the same cwd drops old notes, search and open-folder st
 	assert.doesNotMatch(urls.at(-1), /private/u);
 });
 
-test('an unresolved library never leaves old notes visible, and a late registry can resume its status poll', async t => {
-	let reads = 0, polls = 0;
+test('an unresolved library never leaves old notes visible, and a late registry can resume status reads', async t => {
+	let reads = 0, statusReads = 0;
 	const ui = await mountedClient(t, async url => {
 		if (url.includes('updates=1')) {
-			if (++polls === 1) return Response.json({ error: 'no-session' }, { status: 404 });
+			if (++statusReads === 1) return Response.json({ error: 'no-session' }, { status: 404 });
 			return Response.json({ libraryId: 'new', updates: [], stamp: 'r1' });
 		}
 		if (++reads === 2) return Response.json({ error: 'migration-owner' }, { status: 409 });
@@ -1986,15 +2071,17 @@ test('an unresolved library never leaves old notes visible, and a late registry 
 	panel();
 	await settle();
 	assert.match(JSON.stringify(panel()), /protected/u);
-	await ui.tick(1000);
+	await ui.wire.change();
+	panel();
+	await settle();
 	assert.equal(panel(), null);
 	await ui.tick(750);
 	assert.match(JSON.stringify(panel()), /protected/u);
 	const badge = ui.mount('conversation.session.panel.section.actions');
 	badge();
 	await settle();
-	await ui.tick(4000);
-	assert.equal(polls, 2);
+	await ui.tick(1200);
+	assert.equal(statusReads, 2);
 	assert.equal(panel(), null);
 	await settle();
 	assert.match(JSON.stringify(panel()), /protected/u);
@@ -2165,16 +2252,17 @@ test('Dream retries a failed read, then keeps the badge live without holding a d
 	await settle();
 	await ui.tick(1000);
 	assert.ok(findButton(render(), 'shop · dreaming'));
-	await ui.tick(1000);
+	assert.deepEqual(ui.delays, []);
+	await ui.wire.change('dream');
 	assert.ok(findButton(render(), 'shop · dreaming'));
 	Object.assign(live, { seq: 2, runs: [], nextPollMs: null });
-	await ui.tick(1000);
+	await ui.wire.change('dream');
 	assert.equal(render(), null);
 	assert.deepEqual(requests, Array(4).fill('api/project-memory/dream-status'));
-	assert.deepEqual(ui.delays, [5000]);
+	assert.deepEqual(ui.delays, []);
 });
 
-test('Dream shares short idle checks and refreshes all visible docks when another window starts a run', async t => {
+test('Dream batches visible docks and refreshes on a notification from another window', async t => {
 	const requests = [];
 	const data = { hostInstance: 'host', seq: 1, enabled: true, runs: [], nextPollMs: 600000 };
 	const ui = await mountedClient(t, async path => {
@@ -2196,17 +2284,17 @@ test('Dream shares short idle checks and refreshes all visible docks when anothe
 	await settle();
 	const status = 'api/project-memory/dream-status';
 	const batch = status + '?sessions=' + encodeURIComponent(JSON.stringify(['s1', 's2']));
-	assert.deepEqual(requests, [status, batch]);
-	assert.deepEqual(ui.delays, [5000]);
-	await ui.tick(5000);
-	assert.deepEqual(requests, [status, batch, status]);
+	assert.deepEqual(requests, [batch]);
+	assert.deepEqual(ui.delays, []);
+	assert.equal(ui.wire.opened.length, 1);
+	await ui.wire.frame();
+	assert.deepEqual(requests, [batch, batch]);
 	for (const render of sessions) assert.equal(render(), null);
 	Object.assign(data, { seq: 2, runs: [{ runId: 'one', name: 'shop' }], nextPollMs: 1000 });
-	await ui.tick(5000);
-	await settle();
+	await ui.wire.change('dream');
 	for (const render of sessions) assert.ok(findButton(render(), 'shop · dreaming'));
-	assert.deepEqual(requests, [status, batch, status, status, batch]);
-	assert.deepEqual(ui.delays.sort(), [1000, 5000]);
+	assert.deepEqual(requests, [batch, batch, batch]);
+	assert.deepEqual(ui.delays, []);
 });
 
 test('Dream cancels hidden reads, ignores late replies and stops timers when disabled or unmounted', async t => {
@@ -2222,26 +2310,29 @@ test('Dream cancels hidden reads, ignores late replies and stops timers when dis
 	t.after(() => assert.deepEqual(ui.delays, []));
 	render();
 	await settle();
-	assert.deepEqual(ui.delays, [1800]);
-	const pending = ui.tick(1800);
-	await ui.emit('focus');
+	assert.deepEqual(ui.delays, []);
+	await ui.wire.frame();
+	await ui.wire.change('dream');
 	assert.equal(reads, 2);
 	ui.document.visibilityState = 'hidden';
 	await ui.emit('visibilitychange');
 	assert.ok(signal.aborted);
+	assert.equal(ui.wire.active, false);
 	delayed.resolve(Response.json({ ...data, runs: [{ name: 'stale', runId: 'r' }] }));
-	await pending;
+	await settle();
 	assert.equal(render(), null);
 	assert.deepEqual(ui.delays, []);
 	data.enabled = false;
 	ui.document.visibilityState = 'visible';
 	await ui.emit('visibilitychange');
+	assert.equal(ui.wire.opened.length, 2);
 	assert.equal(reads, 3);
 	assert.deepEqual(ui.delays, []);
 	data.enabled = true;
 	ui.subscriptions.get('settings/document-updated')();
 	await settle();
-	assert.deepEqual(ui.delays, [1800]);
+	assert.equal(reads, 4);
+	assert.deepEqual(ui.delays, []);
 });
 
 test('Dream recovers after a desktop update lock rejects a read but stops on lost access', async t => {
@@ -2257,12 +2348,323 @@ test('Dream recovers after a desktop update lock rejects a read but stops on los
 	const render = ui.mount('sidebar.footer.action');
 	render();
 	await settle();
-	await ui.tick(5000);
+	await ui.wire.change('dream');
 	assert.deepEqual(ui.delays, [1000]);
 	await ui.tick(1000);
 	assert.ok(findButton(render(), 'shop · dreaming'));
-	await ui.tick(1000);
+	await ui.wire.change('dream');
 	assert.equal(render(), null);
 	assert.deepEqual(ui.delays, []);
 	assert.equal(replies.length, 0);
 });
+
+test('one DSH stream updates the two surfaces independently, rejects old frames and reconciles every generation', async t => {
+	let memory = 0, dream = 0;
+	const ui = await mountedClient(t, async url => {
+		if (url.includes('updates=1')) {
+			memory++;
+			return Response.json({ scope: 1, updates: [], pending: true });
+		}
+		dream++;
+		return Response.json({ hostInstance: 'dream-host', seq: dream, enabled: false, runs: [] });
+	});
+	ui.mount('conversation.input.dock')();
+	ui.mount('conversation.session.panel.section.actions')();
+	ui.mount('sidebar.footer.action')();
+	await settle();
+	const { wire } = ui;
+	assert.equal(wire.mounted.length, 1);
+	assert.equal(wire.mounted[0].package, pkg.name);
+	const [descriptor] = wire.mounted[0].descriptors;
+	assert.equal(descriptor.namespace + '/' + descriptor.method, 'projectMemoryNotifications/follow');
+	assert.equal(descriptor.mode, 'stream');
+	assert.deepEqual([...descriptor.parameters], []);
+	assert.equal(wire.opened.length, 1);
+	assert.deepEqual([memory, dream], [1, 1]);
+	await wire.frame();
+	await wire.frame();
+	assert.deepEqual([memory, dream], [2, 2]);
+	await wire.change('memory');
+	assert.deepEqual([memory, dream], [3, 2]);
+	await wire.change('dream');
+	assert.deepEqual([memory, dream], [3, 3]);
+	await wire.frame({ memory: 0 });
+	assert.deepEqual([memory, dream], [3, 3]);
+	const old = wire.disconnect();
+	await wire.frame({ memory: 30, dream: 30 }, old);
+	assert.deepEqual([memory, dream], [3, 3]);
+	await wire.frame();
+	assert.deepEqual([memory, dream], [4, 4]);
+	assert.equal(wire.opened.length, 1, 'DSH reconnects the existing logical stream');
+	await wire.frame({ hostInstance: 'new', memory: 0, dream: 0 });
+	assert.deepEqual([memory, dream], [5, 5]);
+	assert.deepEqual(ui.delays, []);
+	ui.dispose();
+	assert.equal(wire.active, false);
+	await ui.emit('focus');
+	assert.deepEqual([memory, dream], [5, 5]);
+});
+
+test('disconnect aborts old requests, restores missed updates and never replays a saved banner', async t => {
+	const delayed = Promise.withResolvers(), signals = [];
+	const fresh = { scope: 1, now: 70, updates: [{ turn: 1, at: 69, changes: ['added'], keys: ['fresh'] }] };
+	const ui = await mountedClient(t, async (_, { signal }) => {
+		signals.push(signal);
+		return signals.length === 1 ? delayed.promise : Response.json(fresh);
+	});
+	const render = ui.mount('conversation.input.dock');
+	render();
+	await settle();
+	ui.wire.disconnect();
+	assert.ok(signals[0].aborted);
+	await ui.wire.frame();
+	assert.match(JSON.stringify(render()), /fresh/u);
+	delayed.resolve(Response.json({ ...fresh, updates: [] }));
+	await settle();
+	assert.match(JSON.stringify(render()), /fresh/u);
+	ui.wire.disconnect();
+	await ui.wire.frame();
+	assert.equal(render(), null);
+	assert.equal(signals.length, 3);
+});
+
+test('hot reload closes the retired stream, replaces it once and accepts lower revisions from a new Host', async t => {
+	let data = { hostInstance: 'first', seq: 55, runs: [{ runId: 'r1', name: 'first' }] };
+	const ui = await mountedClient(t, async () => Response.json(data));
+	const render = ui.mount('sidebar.footer.action');
+	render();
+	await settle();
+	const { wire } = ui;
+	await wire.frame({ dream: 55 });
+	assert.ok(findButton(render(), 'first · dreaming'));
+	await wire.fail('gateway/internal');
+	assert.equal(render(), null);
+	assert.equal(wire.active, false);
+	assert.deepEqual(ui.delays, [250]);
+	await ui.tick(250);
+	await wire.fail();
+	assert.deepEqual(ui.delays, [1000]);
+	ui.subscriptions.get('plugin-manager/changed')();
+	await settle();
+	assert.equal(wire.opened.length, 3);
+	assert.deepEqual(ui.delays, []);
+	data = { hostInstance: 'second', seq: 0, runs: [{ runId: 'r2', name: 'second' }] };
+	await wire.frame({ hostInstance: 'second' });
+	assert.ok(findButton(render(), 'second · dreaming'));
+	await wire.fail();
+	ui.dispose();
+	assert.deepEqual(ui.delays, []);
+	ui.subscriptions.get('connection/reset')();
+	assert.equal(wire.opened.length, 3, 'no retries after hot unload');
+});
+
+test('a rejected or absent stream does not poll or block the fallback reads', async t => {
+	for (const noStream of [true, false]) {
+		let reads = 0;
+		const ui = await mountedClient(t, async () => {
+			reads++;
+			return Response.json({ updates: [], pending: true });
+		}, {}, undefined, { noStream });
+		ui.mount('conversation.input.dock')();
+		await settle();
+		if (!noStream) await ui.wire.fail('remote-access/denied');
+		assert.equal(reads, 1);
+		assert.deepEqual(ui.delays, []);
+		await ui.emit('focus');
+		assert.equal(reads, 2);
+		assert.deepEqual(ui.delays, []);
+	}
+});
+
+test('a pending Remote mount survives visibility changes but cannot start a stream after disposal', async t => {
+	for (const unload of [false, true]) {
+		const gate = Promise.withResolvers();
+		const ui = await mountedClient(t, async () => Response.json({ updates: [] }), {}, undefined,
+			{ mount: () => gate.promise });
+		ui.mount('conversation.input.dock')();
+		await settle();
+		assert.equal(ui.wire.opened.length, 0);
+		ui.document.hidden = true;
+		await ui.emit('visibilitychange');
+		ui.document.hidden = false;
+		await ui.emit('visibilitychange');
+		if (unload) ui.dispose();
+		gate.resolve();
+		await settle();
+		assert.equal(ui.wire.mounted.length, 1);
+		assert.equal(ui.wire.opened.length, unload ? 0 : 1);
+		assert.deepEqual(ui.delays, []);
+	}
+});
+
+test('a transient registration conflict can recover and a missing Host method has a finite retry budget', async t => {
+	let mounts = 0, reads = 0;
+	const ui = await mountedClient(t, async () => {
+		reads++;
+		return Response.json({ updates: [] });
+	}, {}, undefined, { mount() { if (!mounts++) throw Error('namespace still unloading'); } });
+	ui.mount('conversation.input.dock')();
+	await settle();
+	assert.equal(ui.wire.active, false);
+	await ui.tick(250);
+	await settle();
+	assert.equal(mounts, 2);
+	await ui.wire.frame();
+	for (const delay of [250, 1000, 4000, 10000, 10000]) {
+		await ui.wire.fail();
+		assert.deepEqual(ui.delays, [delay]);
+		await ui.tick(delay);
+		await settle();
+	}
+	await ui.wire.fail();
+	assert.deepEqual(ui.delays, []);
+	assert.equal(reads, 2, 'subscription retries never poll the status API');
+	ui.subscriptions.get('plugin-manager/changed')();
+	await settle();
+	await ui.wire.frame();
+	assert.equal(reads, 3);
+	assert.equal(mounts, 2);
+});
+
+test('changes during a pending read cause one follow-up and cannot flash superseded data', async t => {
+	const later = Promise.withResolvers();
+	let reads = 0;
+	const ui = await mountedClient(t, async () => {
+		if (++reads === 2) return later.promise;
+		return Response.json({ now: 100, updates: [] });
+	});
+	const render = ui.mount('conversation.input.dock');
+	render();
+	await settle();
+	await ui.wire.frame();
+	for (let i = 0; i < 5; i++) await ui.wire.change();
+	assert.equal(reads, 2);
+	later.resolve(Response.json({ now: 100, updates: [{ at: 99, changes: ['added'] }] }));
+	await settle();
+	assert.equal(reads, 3);
+	assert.equal(render(), null);
+	assert.deepEqual(ui.delays, []);
+});
+
+test('an open Dream progress dialog updates its elapsed time locally and stops when the run ends', async t => {
+	let reads = 0;
+	const run = { runId: 'example', name: 'example', startedAt: Date.now() - 3500, stage: 'reviewing' };
+	const ui = await mountedClient(t, async () => {
+		reads++;
+		return Response.json({ hostInstance: 'one', seq: 1, runs: [run], current: run });
+	});
+	const render = ui.mount('conversation.composer.dock');
+	render();
+	await settle();
+	findButton(render(), 'example · dreaming').props.onClick({ currentTarget: { getBoundingClientRect: () => ({}) } });
+	const progress = descendants(render()).find(node => node.props?.data?.runId === run.runId);
+	const dialog = ui.mount();
+	dialog(progress);
+	assert.deepEqual(ui.delays, [1000]);
+	await ui.tick(1000);
+	dialog(progress);
+	assert.equal(reads, 1);
+	dialog({ ...progress, props: { ...progress.props, data: { ...run, endedAt: Date.now() } } });
+	assert.deepEqual(ui.delays, []);
+});
+
+// Optional integration with the matching Desktop distribution. Neither the Host
+// nor the client uses an installed profile, the user's cookies or a model.
+if (process.env.DSH_TEST_REAL_PEERS === '1') test('DSH Remote Stream shares the live socket, reconnects and drains on reload',
+	{ timeout: 30000 }, async t => {
+		const { Context } = await import('@deepseek-ai/cordis');
+		const { WebSocket } = await import('ws');
+		const { randomBytes } = await import('node:crypto');
+		const { setTimeout: delay } = await import('node:timers/promises');
+		const { installNotifications } = await import('../lib/notifications.js');
+		const dsh = name => import('@deepseek-ai/dsh-' + name);
+		async function use(ctx, plugin, config) {
+			const fiber = ctx.plugin(plugin, config);
+			await fiber.await();
+			return fiber;
+		}
+		const until = check => t.waitFor(() => assert.ok(check()), { timeout: 5000, interval: 10 });
+		const host = new Context(), client = new Context();
+		t.after(async () => { await client.fiber.dispose(); await host.fiber.dispose(); });
+		const secret = randomBytes(32).toString('base64url');
+		const headers = { Cookie: 'dsh-desktop-session=' + secret };
+		const pending = new Set(), sockets = [];
+		host.on('connection/request', async (req, res, next) => {
+			pending.add(req);
+			try { return await next(); } finally { pending.delete(req); }
+		});
+		await use(host, (await dsh('host-webserver')).WebServer, { host: '127.0.0.1', port: 0, compression: 'none' });
+		const base = 'http://127.0.0.1:' + host.webServer.port + '/';
+		for (const name of ['typert-registry', 'api-remote-access', 'client-connection', 'api-gateway', 'api-remotes']) {
+			const plugin = await dsh(name);
+			await use(host, plugin.default ?? plugin);
+		}
+		await use(host, await dsh('host-authentication-desktop'), { readSecret: () => secret });
+		let notices;
+		const install = () => use(host, { name: 'test-memory-host', apply(ctx) { notices = installNotifications(ctx); } });
+		const first = await install();
+		let reads = 0, completed = 0;
+		host.connection.fetch.register({
+			path: '/api/project-memory/recent', methods: ['GET'], requestBody: 'buffered',
+			fetch: () => Response.json({ updates: [] }),
+		});
+		await use(client, await dsh('typert-registry/client'));
+		(await dsh('client-connection/client')).installConnection(client, {
+			interactions: 'answer', location: { hostname: '127.0.0.1' },
+			transport: { streamBaseUrl: base, createWebSocket(url) {
+				assert.equal(new URL(url).pathname, '/api/remote.mux');
+				const socket = new WebSocket(url, { headers });
+				sockets.push(socket);
+				return socket;
+			} },
+		});
+		await use(client, await dsh('api-gateway/client'));
+		await until(() => client.connection.generation.getSnapshot());
+		const ui = await use(client, { name: 'test-memory-client', inject: ['remote'], async apply(ctx) {
+			const effects = [];
+			const { slots } = await browser({
+				useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect: fn => effects.push(fn),
+			}, {
+				document: new EventTarget(), AbortController, setTimeout, clearTimeout,
+				async fetch(url, init) {
+					// The opening snapshot can cancel the initial read before
+					// it reaches the server. Count attempts at the client.
+					const request = ++reads;
+					const response = await fetch(base + url, { ...init, headers });
+					if (response.ok) completed = Math.max(completed, request);
+					return response;
+				},
+			}, {}, {
+				remote: ctx.remote, get: key => ctx.get(key), on: (...args) => ctx.on(...args),
+				effect: (...args) => ctx.effect(...args),
+			});
+			const dock = slots.get('conversation.input.dock').component({
+				sessionId: 'fixture', useSession: read => read({ running: false }), useProjection: () => 'fixture', t: key => key,
+			});
+			dock.type(dock.props);
+			for (const effect of effects) ctx.effect(effect);
+		} });
+		const drained = n => until(() => reads === n && completed === n && !pending.size);
+		await drained(2); // First read and stream opening.
+		for (let i = 0; i < 20; i++) notices.memory();
+		await drained(3);
+		assert.equal(sockets.length, 1);
+		sockets[0].terminate();
+		await drained(4);
+		assert.equal(sockets.length, 2);
+		const old = notices;
+		await first.dispose();
+		await install();
+		await drained(5);
+		old.memory();
+		notices.memory();
+		await drained(6);
+		await ui.dispose();
+		assert.equal(client.get('remote:projectMemoryNotifications'), undefined);
+		notices.memory();
+		await delay(150);
+		assert.equal(reads, 6);
+		assert.equal(pending.size, 0);
+		assert.equal(sockets.length, 2);
+		assert.equal(sockets[1].readyState, WebSocket.OPEN);
+	});

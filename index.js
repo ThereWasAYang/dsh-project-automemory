@@ -34,6 +34,7 @@ import { createUsageLedger } from './lib/usage.js';
 import { createExtractionUsage } from './lib/extraction-usage.js';
 import { installMemoryPanel, MAX_RECENT_COUNT } from './lib/panel.js';
 import { createReplacements } from './lib/replacements.js';
+import { installNotifications } from './lib/notifications.js';
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'project-memory';
@@ -172,10 +173,11 @@ export function apply(ctx, rowConfig) {
     profileDir: ctx.get?.('profileContext')?.dir,
   });
   const usage = createExtractionUsage(ledger);
-  const replacements = createReplacements();
+  const notifications = isWorkspaceProfile(ctx) ? installNotifications(ctx) : undefined;
+  const replacements = createReplacements(notifications);
   function installDream(settings) {
     if (!isWorkspaceProfile(ctx)) return;
-    const dream = createAutoDream(ctx, settings, { paused, replacements, usage, optsOut, ask: askDream });
+    const dream = createAutoDream(ctx, settings, { paused, replacements, usage, optsOut, ask: askDream, notifications });
     ctx.effect(() => dream.close, 'project-memory.autodream');
     return dream;
   }
@@ -183,7 +185,7 @@ export function apply(ctx, rowConfig) {
   // references and keeps this parent mounted when a settings page saves.
   if (typeof rowConfig?.autoExtract?.get !== 'function') {
     const settings = resolveRuntimeConfig(rowConfig);
-    activate(ctx, settings, paused, usage, replacements, installDream(settings));
+    activate(ctx, settings, paused, usage, replacements, installDream(settings), notifications);
     ctx.effect(() => ledger.close, 'project-memory.usage');
     ctx.effect(() => replacements.close, 'project-memory.replacements');
     return;
@@ -220,7 +222,7 @@ export function apply(ctx, rowConfig) {
     },
   };
   const runtime = ctx.plugin({ name: 'project-memory-runtime', inject,
-    apply: (scope, config) => activate(scope, config, paused, usage, replacements, dream, display) }, applied);
+    apply: (scope, config) => activate(scope, config, paused, usage, replacements, dream, notifications, display) }, applied);
   // This belongs to the parent. A settings reload is not owner consent.
   ctx.effect(() => replacements.close, 'project-memory.replacements');
   let updates = Promise.resolve();
@@ -235,6 +237,7 @@ export function apply(ctx, rowConfig) {
       // Paging preferences must not cancel work, erase notices or drop undo.
       if (!isDeepStrictEqual(runtimeOptions(next), runtimeOptions(applied))) await runtime.update(next, true);
       applied = next;
+      notifications?.memory();
     }).catch(() => ctx.logger.warn('project-memory: unable to apply settings'));
     return updates;
   });
@@ -273,8 +276,8 @@ async function preload(ctx, config, session, modelSelection, parent, accepts) {
   }
 }
 
-function activate(ctx, settings, paused, usage, replacements, dream, display = { values: settings.display, writable: false }) {
-  const config = { ...settings, replacements, autoDream: dream };
+function activate(ctx, settings, paused, usage, replacements, dream, notifications, display = { values: settings.display, writable: false }) {
+  const config = { ...settings, replacements, autoDream: dream, notifications };
   config.upgrades = installUpgrades(ctx, config);
   const pending = new Map();
   const notices = new WeakMap();

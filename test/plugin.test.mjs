@@ -62,6 +62,7 @@ async function simulate(context, config = {}, { connection = true, profile } = {
 	});
 	const oldHome = process.env.DSH_HOME;
 	let tool,
+		mountNotifications,
 		route,
 		turn = 0;
 	const history = [];
@@ -143,6 +144,7 @@ async function simulate(context, config = {}, { connection = true, profile } = {
 			},
 		},
 		inject: (keys, fn) => {
+			if (keys.includes('typert')) mountNotifications = overrides => fn({ ...ctx, ...overrides });
 			if (keys.every((key) => key in ctx)) fn(ctx);
 		},
 		effect: (fn) => {
@@ -211,6 +213,7 @@ async function simulate(context, config = {}, { connection = true, profile } = {
 	await select('first');
 	return {
 		tool,
+		mountNotifications,
 		preStep,
 		auxiliaryRoutes,
 		insert: () => listeners['agent/inbox/inserted']({ agent, message: { source: { kind: 'user' } } }),
@@ -5506,7 +5509,139 @@ test('desktop usage remains available with idle cleanup disabled', async t => {
 test('a non-workspace profile with a connection does not start Dream', async t => {
 	const h = await simulate(t, {}, { profile: 'sdk' });
 	assert.equal(h.auxiliaryRoutes.size, 0);
+	assert.equal(h.mountNotifications, undefined);
 	assert.ok(h.route);
+});
+
+// Only the Cordis service binding is a stub. Exercise the published entry,
+// Remote registration, owner boundary, actual asynchronous iterator and reads.
+async function remoteNotices(host) {
+	let manifest, service;
+	const mock = registerHooks({
+		resolve(specifier, context, next) {
+			if (specifier !== '@deepseek-ai/dsh-typert-protocol') return next(specifier, context);
+			const source = 'export class TypertRemoteService { constructor(ctx, name) { this.ctx = ctx; ctx.bind(name, this); } }';
+			return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
+		},
+	});
+	try {
+		await host.mountNotifications({
+			bind(name, value) { assert.equal(name, 'projectMemoryNotifications'); service = value; },
+			typert: { register(value) { manifest = value; } },
+		});
+	} finally {
+		mock.deregister();
+	}
+	assert.equal(manifest.package, 'dsh-project-automemory');
+	assert.equal(manifest.invocations.length, 1);
+	const [method] = manifest.invocations;
+	assert.equal(method.mode, 'stream');
+	assert.deepEqual(method.parameters, []);
+	assert.equal(method.cancellation.parameter, 'signal');
+	return (kind = 'owner') => {
+		const controller = new AbortController();
+		const ctx = { invocation: { peer: { principal: { kind } } } };
+		const stream = service[method.method].call({ ctx }, controller.signal);
+		async function next() {
+			let timer;
+			try {
+				const frame = await Promise.race([stream.next(), new Promise((_, reject) => {
+					timer = setTimeout(() => reject(Error('Remote notification missing')), 2000);
+				})]);
+				if (frame.done) return;
+				assert.deepEqual(Object.keys(frame.value).sort(), ['dream', 'hostInstance', 'memory']);
+				return frame.value;
+			} finally { clearTimeout(timer); }
+		}
+		return { next, abort: () => controller.abort() };
+	};
+}
+
+test('Remote notifications reject shared users, cancel individual readers and end all streams on hot unload', async t => {
+	const h = await simulate(t, {}, { profile: 'web' });
+	const follow = await remoteNotices(h);
+	for (const kind of ['shared', 'guest', '']) await assert.rejects(follow(kind).next(), /forbidden/u);
+	const a = follow(), b = follow();
+	const opening = await a.next();
+	assert.ok(opening.hostInstance);
+	assert.deepEqual(await b.next(), opening);
+	const closed = a.next();
+	a.abort();
+	assert.equal(await closed, undefined);
+	const workspace = await h.group();
+	workspace.id = 'private-id';
+	h.emit('workspace-root/change', {});
+	const change = await b.next();
+	assert.ok(change.memory > opening.memory);
+	assert.equal(change.hostInstance, opening.hostInstance);
+	const reconnect = follow();
+	assert.deepEqual(await reconnect.next(), change);
+	const waiting = [b.next(), reconnect.next()];
+	await h.dispose();
+	assert.deepEqual(await Promise.all(waiting), [undefined, undefined]);
+	const reloaded = await simulate(t, {}, { profile: 'web' });
+	const replacement = (await remoteNotices(reloaded))();
+	assert.notEqual((await replacement.next()).hostInstance, opening.hostInstance);
+	replacement.abort();
+});
+
+test('ordinary Remote notifications work with Dream off, including finalizing an in-turn save, undo and pause', async t => {
+	const h = await simulate(t, { autoDream: false }, { profile: 'desktop' });
+	(await h.group()).id = 'test-workspace';
+	const stream = (await remoteNotices(h))();
+	const initial = await stream.next();
+	const status = () => panelData(h, { updates: 1 });
+	await h.turn({ text: date(15).text, modelSelection });
+	assert.match(await changeDate(h, 15), /^Saved/u);
+	const hidden = await stream.next();
+	assert.ok(hidden.memory > initial.memory);
+	assert.deepEqual((await status()).updates, []);
+	await h.end();
+	const published = await stream.next();
+	assert.ok(published.memory > hidden.memory);
+	const view = await status();
+	assert.equal(view.updates.length, 1);
+	await post(h, 'undo', { id: view.undo.id });
+	const undone = await stream.next();
+	assert.ok(undone.memory > published.memory);
+	assert.deepEqual((await status()).updates, []);
+	await post(h, 'pause', { paused: true });
+	const paused = await stream.next();
+	assert.ok(paused.memory > undone.memory);
+	assert.equal(paused.dream, initial.dream);
+	assert.equal((await status()).enabled, false);
+	stream.abort();
+});
+
+test('Remote notifications bracket a queued extraction and coalesce changes for a slow reader', async t => {
+	const h = await simulate(t, { autoDream: false }, { profile: 'web' });
+	(await h.group()).id = 'test-workspace';
+	const follow = await remoteNotices(h);
+	const fast = follow(), slow = follow();
+	const initial = await fast.next();
+	assert.deepEqual(await slow.next(), initial);
+	const delayed = Promise.withResolvers();
+	h.respond(() => delayed.promise);
+	await h.turn({ text: date(17).text, modelSelection });
+	const work = h.complete('了解。');
+	let pending;
+	try {
+		pending = await fast.next();
+		assert.ok(pending.memory > initial.memory);
+		assert.equal((await panelData(h, { updates: 1 })).pending, true);
+	} finally {
+		delayed.resolve(reply([date(17)]));
+		await work;
+	}
+	const settled = await fast.next();
+	assert.ok(settled.memory > pending.memory);
+	assert.deepEqual(await slow.next(), settled);
+	const page = await panelData(h, { updates: 1 });
+	assert.equal(page.pending, false);
+	assert.equal(page.updates.length, 1);
+	assert.deepEqual(await follow().next(), settled, 'status reads must not generate more notifications');
+	fast.abort();
+	slow.abort();
 });
 
 test('an empty Web workspace with default Dream settings renders the memory panel without allocating a library', async t => {
@@ -5565,6 +5700,31 @@ function reviewExpired(opts) {
 		evidence: [materials.find(row => row.id.startsWith('e')).id], sameScope: true, losesQualifier: false };
 	return withUsage(JSON.stringify(result), { totalTokens: 25 }, { inputTokens: 20, outputTokens: 10, totalTokens: 30 });
 }
+
+test('Dream start and publication reach Remote consumers, including ordinary memory readers', async t => {
+	const { host, api, start, complete } = await dreamHost(t);
+	const follow = await remoteNotices(host);
+	const reader = follow();
+	const idle = await reader.next();
+	const gate = Promise.withResolvers();
+	host.respond(async options => { await gate.promise; return reviewExpired(options); });
+	let live;
+	try {
+		await start();
+		live = await reader.next();
+		assert.ok(live.dream > idle.dream);
+		assert.equal(live.memory, idle.memory);
+		assert.equal((await (await api('dream-status')).json()).runs.length, 1);
+	} finally {
+		gate.resolve();
+	}
+	assert.equal((await complete()).outcome, 'completed');
+	const published = await reader.next();
+	assert.ok(published.dream > live.dream);
+	assert.ok(published.memory > live.memory);
+	assert.equal((await (await api('dream-status')).json()).runs.length, 0);
+	reader.abort();
+});
 
 for (const profile of ['desktop', 'web']) test(profile + ' Dream dispatch is tool-free, scoped to the independent model, separately metered and restorable', async t => {
 	const { host, api, getHistory, start, complete } = await dreamHost(t,

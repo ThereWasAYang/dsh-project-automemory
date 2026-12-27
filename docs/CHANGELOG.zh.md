@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md) · [使用说明](../README.md)
 
+## 1.0.0 — 开发中
+
+- **记忆更新和 AutoDream 进度改用 DSH Remote Stream。** 同一窗口的侧栏、输入框和记忆面板共用订阅。空闲时不再每隔几秒查询状态。断线重连、插件重新加载或窗口恢复可见后，界面会重新读取当前状态。关闭 AutoDream 后仍可接收普通记忆更新。[问题 #2](https://github.com/ThereWasAYang/dsh-project-automemory/issues/2)
+
 ## 0.9.3 — 2026-12-27
 
 - **修复 AutoDream 可能阻止 DSH 桌面端安装更新的问题。** 在 DSH `0.3.0-rc.5` 中，即使没有任务，点击「安装并重启」也可能报 `desktop update: task inspection timed out`。侧栏和输入框现在共用短请求，查看整理进度不会再占用一条常驻连接。无需关闭空闲整理。仍在使用插件 0.9.2 的用户可临时关闭「空闲时整理记忆」并保存，完成 DSH 更新后再恢复原设置。普通自动提取不受影响。[问题 #1](https://github.com/ThereWasAYang/dsh-project-automemory/issues/1)
